@@ -4,11 +4,42 @@
   <meta charset="utf-8">
   <style>
     html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
-    canvas { display: block; touch-action: none; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+    #wing-trails { position: fixed; inset: 0; pointer-events: none; }
+    #quality-menu {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-content: center;
+      gap: 0.75rem;
+      padding: 1.5rem;
+      background: #101820;
+      color: #f1f5f9;
+      font: 1rem system-ui, sans-serif;
+    }
+    #quality-menu h1 { margin: 0 0 0.5rem; font-size: 1.5rem; }
+    #quality-menu button {
+      padding: 0.75rem 1rem;
+      border: 1px solid #7390a8;
+      border-radius: 0.4rem;
+      background: #203344;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+    #quality-menu button:hover { background: #2c475d; }
+    #quality-menu button:focus-visible { outline: 2px solid #b7dfff; outline-offset: 3px; }
   </style>
 </head>
 <body>
   <canvas id="c"></canvas>
+  <canvas id="wing-trails" aria-hidden="true"></canvas>
+  <main id="quality-menu" aria-labelledby="quality-title">
+    <h1 id="quality-title">Choose render quality</h1>
+    <button type="button" data-scale="1">Full Quality · 100% resolution</button>
+    <button type="button" data-scale="0.7">Performance · 70% resolution</button>
+  </main>
   <script src="plane.js"></script>
   <script src="streets.js"></script>
   <script src="surface.js"></script>
@@ -16,9 +47,20 @@
   <script src="city.js"></script>
   <script src="rayTracing.js"></script>
   <script src="movement.js"></script>
-  <script>
+  <script type="module">
+    const qualityMenu = document.getElementById("quality-menu");
+    const renderScale = await new Promise(resolve => {
+      for (const button of qualityMenu.querySelectorAll("button")) {
+        button.addEventListener("click", () => resolve(Number(button.dataset.scale)));
+      }
+    });
+    qualityMenu.remove();
+
     const canvas = document.getElementById("c");
     const gl = canvas.getContext("webgl2");
+    const trailCanvas = document.getElementById("wing-trails");
+    const focalLength = 2.4142;
+    const wingTrails = FlightMovement.createWingTrails(trailCanvas.getContext("2d"), focalLength);
 
     function loadTexture(gl, url, unit) {
       const tex = gl.createTexture();
@@ -69,11 +111,12 @@
         mat3 rotY = mat3(cy, 0.0, -sy, 0.0, 1.0, 0.0, sy, 0.0, cy);
         mat3 camera = uCameraRotation * rotY * rotX;
 
-        float f = 2.4142;
+        float f = ${focalLength};
         vec3 target = planePos;
         vec3 origin = target + camera * vec3(0.0, 0.0, uCameraDistance);
         vec3 dir = camera * normalize(vec3(vPos.x * uAspect, vPos.y, -f));
-        fragColor = vec4(trace(Ray(origin, dir)), 1.0);
+        Ray ray = Ray(origin, dir);
+        fragColor = vec4(trace(ray) + planeExhaustGlow(ray), 1.0);
     }`;    
 
     const prog = gl.createProgram();
@@ -129,6 +172,7 @@
     const orbitLoc = gl.getUniformLocation(prog, "uCameraOrbit");
     const distanceLoc = gl.getUniformLocation(prog, "uCameraDistance");
     const cameraRotationLoc = gl.getUniformLocation(prog, "uCameraRotation");
+    const exhaustPowerLoc = gl.getUniformLocation(prog, "planeExhaustPower");
     const { camera, readFlightInput } = FlightMovement.attachControls(canvas);
 
     function render() {
@@ -145,14 +189,19 @@
     function frame(time) {
       const dt = Math.min((time - (previousFrameTime ?? time)) / 1000, 0.05);
       previousFrameTime = time;
-      aircraft.update(dt, readFlightInput());
+      const input = readFlightInput();
+      aircraft.update(dt, input);
+      gl.uniform1f(exhaustPowerLoc, input.acceleration > 0 ? 0.9 : 0.25);
       render();
+      wingTrails.draw(dt, aircraft, camera, canvas.width / canvas.height);
       requestAnimationFrame(frame);
     }
 
     function resize() {
-      canvas.width = window.innerWidth;
-      canvas.height = window.innerHeight;
+      canvas.width = Math.max(1, Math.round(canvas.clientWidth * renderScale));
+      canvas.height = Math.max(1, Math.round(canvas.clientHeight * renderScale));
+      trailCanvas.width = canvas.clientWidth;
+      trailCanvas.height = canvas.clientHeight;
       gl.viewport(0, 0, canvas.width, canvas.height);
     }
 

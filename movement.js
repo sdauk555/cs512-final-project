@@ -92,7 +92,74 @@ const FlightMovement = (() => {
       position[2] -= rotationMatrix[8] * distance;
     }
 
-    return { position, rotationMatrix, cameraRotationMatrix, update };
+    return { position, rotationMatrix, cameraRotationMatrix, update, get speed() { return speed; } };
+  }
+
+  function createWingTrails(context, focalLength) {
+    const lifetime = 0.8;
+    const sampleInterval = 1 / 30;
+    const samples = [];
+    let elapsed = 0;
+    let nextSampleTime = 0;
+
+    function draw(dt, aircraft, camera, aspect) {
+      const { width, height } = context.canvas;
+      context.clearRect(0, 0, width, height);
+      elapsed += dt;
+      while (samples.length && elapsed - samples[0].time >= lifetime) samples.shift();
+
+      const { position, rotationMatrix: plane, cameraRotationMatrix: view } = aircraft;
+      const strength = Math.min(1, Math.max(0, (aircraft.speed - 10) / 25));
+      // The tip chord in plane.js runs from local Z 0.31 to 0.61.
+      const tips = [-1.8, 1.8].map(x => [0, 1, 2].map(i =>
+        position[i] + x * plane[i] - 0.05 * plane[i + 3] + 0.46 * plane[i + 6]));
+
+      const cy = Math.cos(camera.yaw), sy = Math.sin(camera.yaw);
+      const cp = Math.cos(camera.pitch), sp = Math.sin(camera.pitch);
+      function project(point) {
+        const x = point[0] - position[0];
+        const y = point[1] - position[1];
+        const z = point[2] - position[2];
+        const viewX = x * view[0] + y * view[1] + z * view[2];
+        const viewY = x * view[3] + y * view[4] + z * view[5];
+        const viewZ = x * view[6] + y * view[7] + z * view[8];
+        const orbitX = cy * viewX - sy * viewZ;
+        const orbitZ = sy * viewX + cy * viewZ;
+        const orbitY = cp * viewY - sp * orbitZ;
+        const depth = camera.distance - (sp * viewY + cp * orbitZ);
+        if (depth <= 0.1) return null;
+        const scale = focalLength / depth;
+        return [(1 + orbitX * scale / aspect) * width / 2, (1 - orbitY * scale) * height / 2];
+      }
+
+      const current = { time: elapsed, strength, tips };
+      context.strokeStyle = "#bde9ff";
+      context.lineWidth = 1.5;
+      context.lineCap = "round";
+      for (let wing = 0; wing < 2; wing++) {
+        let previous = project(tips[wing]);
+        for (let i = samples.length - 1; i >= 0; i--) {
+          const sample = samples[i];
+          const point = project(sample.tips[wing]);
+          if (point && previous && sample.strength > 0) {
+            const freshness = 1 - (elapsed - sample.time) / lifetime;
+            context.globalAlpha = 0.6 * sample.strength * freshness ** 2;
+            context.beginPath();
+            context.moveTo(...previous);
+            context.lineTo(...point);
+            context.stroke();
+          }
+          previous = point;
+        }
+      }
+      context.globalAlpha = 1;
+      if (elapsed >= nextSampleTime) {
+        samples.push(current);
+        nextSampleTime = elapsed + sampleInterval;
+      }
+    }
+
+    return { draw };
   }
 
   function attachControls(canvas) {
@@ -133,8 +200,12 @@ const FlightMovement = (() => {
     }, { passive: false });
 
     function readFlightInput() {
+      const accelerating = keys.has("KeyW");
+      const braking = keys.has("KeyS");
       const input = {
-        acceleration: 20 * (Number(keys.has("KeyW")) - Number(keys.has("KeyS"))),
+        acceleration: accelerating || braking
+          ? 20 * (Number(accelerating) - Number(braking))
+          : -2,
         rollInput: Number(keys.has("KeyD")) - Number(keys.has("KeyA")),
         pitch,
         yaw,
@@ -146,5 +217,5 @@ const FlightMovement = (() => {
     return { camera, readFlightInput };
   }
 
-  return { create, attachControls };
+  return { create, attachControls, createWingTrails };
 })();

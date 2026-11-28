@@ -6,6 +6,20 @@
     html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
     canvas { display: block; width: 100%; height: 100%; touch-action: none; }
     #wing-trails { position: fixed; inset: 0; pointer-events: none; }
+    #flight-controls:not([hidden]) {
+      position: fixed;
+      inset: auto 0 0;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.35rem 1rem;
+      padding: 0.55rem 0.75rem;
+      background: rgba(16, 24, 32, 0.85);
+      color: #f1f5f9;
+      font: 0.8rem system-ui, sans-serif;
+      pointer-events: none;
+    }
+    #flight-controls kbd { font-weight: bold; }
     #quality-menu {
       position: fixed;
       inset: 0;
@@ -35,6 +49,14 @@
 <body>
   <canvas id="c"></canvas>
   <canvas id="wing-trails" aria-hidden="true"></canvas>
+  <aside id="flight-controls" aria-label="Flight controls" hidden>
+    <span><kbd>W</kbd> / <kbd>S</kbd> Accelerate / brake</span>
+    <span><kbd>A</kbd> / <kbd>D</kbd> Roll</span>
+    <span><kbd>Left drag</kbd> Steer</span>
+    <span><kbd>Right drag</kbd> Free-look</span>
+    <span><kbd>C</kbd> Switch view</span>
+    <span><kbd>V</kbd> Reset camera</span>
+  </aside>
   <main id="quality-menu" aria-labelledby="quality-title">
     <h1 id="quality-title">Choose render quality</h1>
     <button type="button" data-scale="1">Full Quality · 100% resolution</button>
@@ -112,8 +134,9 @@
         mat3 camera = uCameraRotation * rotY * rotX;
 
         float f = ${focalLength};
-        vec3 target = planePos;
-        vec3 origin = target + camera * vec3(0.0, 0.0, uCameraDistance);
+        vec3 origin = planePos + (uFirstPerson
+            ? planeRot * vec3(0.0, 0.53, -0.54)
+            : camera * vec3(0.0, 0.0, uCameraDistance));
         vec3 dir = camera * normalize(vec3(vPos.x * uAspect, vPos.y, -f));
         Ray ray = Ray(origin, dir);
         fragColor = vec4(trace(ray) + planeExhaustGlow(ray), 1.0);
@@ -172,6 +195,7 @@
     const orbitLoc = gl.getUniformLocation(prog, "uCameraOrbit");
     const distanceLoc = gl.getUniformLocation(prog, "uCameraDistance");
     const cameraRotationLoc = gl.getUniformLocation(prog, "uCameraRotation");
+    const firstPersonLoc = gl.getUniformLocation(prog, "uFirstPerson");
     const exhaustPowerLoc = gl.getUniformLocation(prog, "planeExhaustPower");
     const { camera, readFlightInput } = FlightMovement.attachControls(canvas);
 
@@ -179,7 +203,9 @@
       gl.uniform1f(aspectLoc, canvas.width / canvas.height);
       gl.uniform2f(orbitLoc, camera.pitch, camera.yaw);
       gl.uniform1f(distanceLoc, camera.distance);
-      gl.uniformMatrix3fv(cameraRotationLoc, false, aircraft.cameraRotationMatrix);
+      gl.uniform1i(firstPersonLoc, Number(camera.firstPerson));
+      gl.uniformMatrix3fv(cameraRotationLoc, false,
+        camera.firstPerson ? aircraft.rotationMatrix : aircraft.cameraRotationMatrix);
       gl.uniform3fv(planePosLoc, aircraft.position);
       gl.uniformMatrix3fv(planeRotLoc, false, aircraft.rotationMatrix);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -207,6 +233,7 @@
 
     window.addEventListener("resize", resize);
     resize();
+    document.getElementById("flight-controls").hidden = false;
     requestAnimationFrame(frame);
   </script>
 </body>

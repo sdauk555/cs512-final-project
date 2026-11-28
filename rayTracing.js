@@ -250,10 +250,11 @@ const rayTracer = `#version 300 es
 
             if (hit.isGlass) {
                 vec3 N = hit.normal;
-                float n1 = 1.0, n2 = GLASS_IOR;
+                float glassIor = uFirstPerson ? 1.08 : GLASS_IOR;
+                float n1 = 1.0, n2 = glassIor;
                 if (dot(ray.direction, N) > 0.0) {
                     N = -N;
-                    n1 = GLASS_IOR; n2 = 1.0;
+                    n1 = glassIor; n2 = 1.0;
                 }
 
                 float eta = n1 / n2;
@@ -265,6 +266,7 @@ const rayTracer = `#version 300 es
                     float cosT = sqrt(1.0 - sin2T);
                     float c = (n1 > n2) ? cosT : cosI;
                     schlick_value = schlick(c, n2 / n1);
+                    if (uFirstPerson) schlick_value *= 0.15;
                 }
 
                 vec3 direction;

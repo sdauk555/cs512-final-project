@@ -4,6 +4,7 @@ uniform mat3 planeRot;
 uniform sampler2D planeTex;
 uniform sampler2D planeBump;
 uniform float planeExhaustPower;
+uniform bool uFirstPerson;
 const float exhaustZ = 2.6;
 const float exhaustRadius = 0.16;
 
@@ -192,7 +193,7 @@ HitData intersectPlane(Ray ray, vec3 pos, mat3 rot) {
     }
 
     vec3 body  = vec3(0.7);
-    vec3 glass = vec3(0.42, 0.64, 0.86);
+    vec3 glass = uFirstPerson ? vec3(0.96, 0.98, 1.0) : vec3(0.42, 0.64, 0.86);
 
     h = planeBody(local, vec3(0.0, 0.0, 0.2), 0.35, 1.2, t, n);
     testHit(h, t, n, body, false, best);

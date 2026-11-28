@@ -136,7 +136,7 @@ const FlightMovement = (() => {
       context.strokeStyle = "#bde9ff";
       context.lineWidth = 1.5;
       context.lineCap = "round";
-      for (let wing = 0; wing < 2; wing++) {
+      for (let wing = 0; !camera.firstPerson && wing < 2; wing++) {
         let previous = project(tips[wing]);
         for (let i = samples.length - 1; i >= 0; i--) {
           const sample = samples[i];
@@ -164,13 +164,18 @@ const FlightMovement = (() => {
 
   function attachControls(canvas) {
     const keys = new Set();
-    const camera = { pitch: 0.22, yaw: 0, distance: 11 };
+    const chasePitch = 0.22;
+    const camera = { firstPerson: false, pitch: chasePitch, yaw: 0, distance: 11 };
     let pitch = 0;
     let yaw = 0;
     const flightKeys = ["KeyW", "KeyS", "KeyA", "KeyD"];
 
     window.addEventListener("keydown", event => {
       if (flightKeys.includes(event.code)) keys.add(event.code);
+      if (event.repeat || (event.code !== "KeyC" && event.code !== "KeyV")) return;
+      camera.firstPerson = event.code === "KeyC" && !camera.firstPerson;
+      camera.pitch = camera.firstPerson ? 0 : chasePitch;
+      camera.yaw = 0;
     });
     window.addEventListener("keyup", event => keys.delete(event.code));
     window.addEventListener("blur", () => {
@@ -193,11 +198,6 @@ const FlightMovement = (() => {
         yaw -= event.movementX * 0.005;
       }
     });
-    canvas.addEventListener("wheel", event => {
-      const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.height : 1;
-      event.preventDefault();
-      camera.distance = Math.min(900, Math.max(6, camera.distance * Math.exp(event.deltaY * scale * 0.001)));
-    }, { passive: false });
 
     function readFlightInput() {
       const accelerating = keys.has("KeyW");

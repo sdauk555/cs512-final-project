@@ -1,0 +1,150 @@
+const FlightMovement = (() => {
+  const maxSpeed = 80;
+  const maxRollRate = 2;
+  const rollAcceleration = 4;
+  const cameraResponseTime = 0.1;
+
+  function writeRotationMatrix(matrix, [x, y, z, w]) {
+    // WebGL reads the matrix by columns. The third column is local +Z.
+    matrix.set([
+      1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w),
+      2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w),
+      2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y),
+    ]);
+  }
+
+  function integrateRate(rate, acceleration, dt, min, max) {
+    const next = Math.min(max, Math.max(min, rate + acceleration * dt));
+    const rampTime = acceleration ? Math.min(dt, (next - rate) / acceleration) : dt;
+    return {
+      rate: next,
+      displacement: (rate + next) * rampTime / 2 + next * (dt - rampTime),
+    };
+  }
+
+  function create(initialPosition) {
+    const position = new Float32Array(initialPosition);
+    const rotationMatrix = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    const orientation = [0, 0, 0, 1];
+    const cameraOrientation = orientation.slice();
+    const cameraRotationMatrix = rotationMatrix.slice();
+    let speed = 0;
+    let rollRate = 0;
+
+    function rotateLocal(axisX, axisY, axisZ, angle) {
+      const [x, y, z, w] = orientation;
+      const sine = Math.sin(angle / 2);
+      const dx = axisX * sine;
+      const dy = axisY * sine;
+      const dz = axisZ * sine;
+      const dw = Math.cos(angle / 2);
+
+      // Post-multiply to apply the rotation in aircraft-local coordinates.
+      orientation[0] = w * dx + x * dw + y * dz - z * dy;
+      orientation[1] = w * dy - x * dz + y * dw + z * dx;
+      orientation[2] = w * dz + x * dy - y * dx + z * dw;
+      orientation[3] = w * dw - x * dx - y * dy - z * dz;
+    }
+
+    function normalize(quaternion) {
+      const length = Math.hypot(...quaternion);
+      for (let i = 0; i < 4; i++) quaternion[i] /= length;
+    }
+
+    function updateCameraRotation(dt) {
+      const blend = -Math.expm1(-dt / cameraResponseTime);
+      const dot = cameraOrientation.reduce((sum, value, i) => sum + value * orientation[i], 0);
+      // Quaternions q and -q describe the same rotation. Use the shorter arc.
+      const sign = dot < 0 ? -1 : 1;
+      const angle = Math.acos(Math.min(1, Math.abs(dot)));
+      const sine = Math.sin(angle);
+      const fromWeight = sine > 1e-6 ? Math.sin((1 - blend) * angle) / sine : 1 - blend;
+      const toWeight = sine > 1e-6 ? Math.sin(blend * angle) / sine : blend;
+      for (let i = 0; i < 4; i++) {
+        cameraOrientation[i] = fromWeight * cameraOrientation[i] + sign * toWeight * orientation[i];
+      }
+      normalize(cameraOrientation);
+      writeRotationMatrix(cameraRotationMatrix, cameraOrientation);
+    }
+
+    // Angles are radians and acceleration is in world units per second squared.
+    function update(dt, { acceleration = 0, pitch = 0, yaw = 0, rollInput = 0 } = {}) {
+      const rollStep = rollInput
+        ? integrateRate(rollRate, rollInput * rollAcceleration, dt, -maxRollRate, maxRollRate)
+        : integrateRate(rollRate, -Math.sign(rollRate) * rollAcceleration, dt,
+          Math.min(0, rollRate), Math.max(0, rollRate));
+      rollRate = rollStep.rate;
+      const roll = rollStep.displacement;
+      if (yaw) rotateLocal(0, 1, 0, yaw);
+      if (pitch) rotateLocal(1, 0, 0, pitch);
+      if (roll) rotateLocal(0, 0, -1, roll);
+      if (pitch || yaw || roll) {
+        normalize(orientation);
+        writeRotationMatrix(rotationMatrix, orientation);
+      }
+      updateCameraRotation(dt);
+
+      const speedStep = integrateRate(speed, acceleration, dt, 0, maxSpeed);
+      speed = speedStep.rate;
+      const distance = speedStep.displacement;
+      position[0] -= rotationMatrix[6] * distance;
+      position[1] -= rotationMatrix[7] * distance;
+      position[2] -= rotationMatrix[8] * distance;
+    }
+
+    return { position, rotationMatrix, cameraRotationMatrix, update };
+  }
+
+  function attachControls(canvas) {
+    const keys = new Set();
+    const camera = { pitch: 0.22, yaw: 0, distance: 11 };
+    let pitch = 0;
+    let yaw = 0;
+    const flightKeys = ["KeyW", "KeyS", "KeyA", "KeyD"];
+
+    window.addEventListener("keydown", event => {
+      if (flightKeys.includes(event.code)) keys.add(event.code);
+    });
+    window.addEventListener("keyup", event => keys.delete(event.code));
+    window.addEventListener("blur", () => {
+      keys.clear();
+      pitch = yaw = 0;
+    });
+    canvas.addEventListener("contextmenu", event => event.preventDefault());
+    canvas.addEventListener("pointerdown", event => {
+      if (event.pointerType === "mouse" && (event.buttons & 3)) {
+        canvas.setPointerCapture(event.pointerId);
+      }
+    });
+    canvas.addEventListener("pointermove", event => {
+      if (!canvas.hasPointerCapture(event.pointerId)) return;
+      if (event.buttons & 2) {
+        camera.yaw -= event.movementX * 0.01;
+        camera.pitch = Math.min(1.55, Math.max(-1.55, camera.pitch + event.movementY * 0.01));
+      } else if (event.buttons & 1) {
+        pitch -= event.movementY * 0.005;
+        yaw -= event.movementX * 0.005;
+      }
+    });
+    canvas.addEventListener("wheel", event => {
+      const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.height : 1;
+      event.preventDefault();
+      camera.distance = Math.min(900, Math.max(6, camera.distance * Math.exp(event.deltaY * scale * 0.001)));
+    }, { passive: false });
+
+    function readFlightInput() {
+      const input = {
+        acceleration: 20 * (Number(keys.has("KeyW")) - Number(keys.has("KeyS"))),
+        rollInput: Number(keys.has("KeyD")) - Number(keys.has("KeyA")),
+        pitch,
+        yaw,
+      };
+      pitch = yaw = 0;
+      return input;
+    }
+
+    return { camera, readFlightInput };
+  }
+
+  return { create, attachControls };
+})();

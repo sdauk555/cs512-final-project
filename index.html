@@ -15,11 +15,12 @@
   <script src="buildings.js"></script>
   <script src="city.js"></script>
   <script src="rayTracing.js"></script>
+  <script src="movement.js"></script>
   <script>
     const canvas = document.getElementById("c");
     const gl = canvas.getContext("webgl2");
 
-    function loadTexture(gl, url, unit, onLoad) {
+    function loadTexture(gl, url, unit) {
       const tex = gl.createTexture();
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -36,7 +37,6 @@
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-        if (onLoad) onLoad();
       };
 
       img.onerror = () => console.error('Failed to load texture:', url);
@@ -57,6 +57,7 @@
     uniform float uAspect;
     uniform vec2 uCameraOrbit;
     uniform float uCameraDistance;
+    uniform mat3 uCameraRotation;
     out vec4 fragColor;
 
     void main() {
@@ -66,7 +67,7 @@
         float sy = sin(uCameraOrbit.y);
         mat3 rotX = mat3(1.0, 0.0, 0.0, 0.0, cp, -sp, 0.0, sp, cp);
         mat3 rotY = mat3(cy, 0.0, -sy, 0.0, 1.0, 0.0, sy, 0.0, cy);
-        mat3 camera = rotY * rotX;
+        mat3 camera = uCameraRotation * rotY * rotX;
 
         float f = 2.4142;
         vec3 target = planePos;
@@ -95,11 +96,10 @@
     gl.useProgram(prog);
     const city = CITY.generate(512);
     // Start above the tallest rooftop, with the camera orbit following the aircraft.
-    const planePosition = new Float32Array([0, city.maxHeight + 12, 0]);
+    const aircraft = FlightMovement.create([0, city.maxHeight + 12, 0]);
     CITY.upload(gl, prog, city);
-    let renderQueued = false;
-    loadTexture(gl, 'planeMetal/planeMetal_Color.png', 0, requestRender);
-    loadTexture(gl, 'planeMetal/planeMetal_Displacement.png', 1, requestRender);
+    loadTexture(gl, 'planeMetal/planeMetal_Color.png', 0);
+    loadTexture(gl, 'planeMetal/planeMetal_Displacement.png', 1);
     gl.uniform1i(gl.getUniformLocation(prog, 'planeTex'), 0);
     gl.uniform1i(gl.getUniformLocation(prog, 'planeBump'), 1);
 
@@ -128,52 +128,37 @@
     const aspectLoc = gl.getUniformLocation(prog, "uAspect");
     const orbitLoc = gl.getUniformLocation(prog, "uCameraOrbit");
     const distanceLoc = gl.getUniformLocation(prog, "uCameraDistance");
-    let pitch = 0.22, yaw = -0.25, distance = 11;
+    const cameraRotationLoc = gl.getUniformLocation(prog, "uCameraRotation");
+    const { camera, readFlightInput } = FlightMovement.attachControls(canvas);
 
     function render() {
       gl.uniform1f(aspectLoc, canvas.width / canvas.height);
-      gl.uniform2f(orbitLoc, pitch, yaw);
-      gl.uniform1f(distanceLoc, distance);
-      gl.uniform3fv(planePosLoc, planePosition);
-      gl.uniformMatrix3fv(planeRotLoc, false, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+      gl.uniform2f(orbitLoc, camera.pitch, camera.yaw);
+      gl.uniform1f(distanceLoc, camera.distance);
+      gl.uniformMatrix3fv(cameraRotationLoc, false, aircraft.cameraRotationMatrix);
+      gl.uniform3fv(planePosLoc, aircraft.position);
+      gl.uniformMatrix3fv(planeRotLoc, false, aircraft.rotationMatrix);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
 
-    function requestRender() {
-      if (renderQueued) return;
-      renderQueued = true;
-      requestAnimationFrame(() => {
-        renderQueued = false;
-        render();
-      });
+    let previousFrameTime;
+    function frame(time) {
+      const dt = Math.min((time - (previousFrameTime ?? time)) / 1000, 0.05);
+      previousFrameTime = time;
+      aircraft.update(dt, readFlightInput());
+      render();
+      requestAnimationFrame(frame);
     }
-
-    canvas.addEventListener("pointerdown", e => canvas.setPointerCapture(e.pointerId));
-    canvas.addEventListener("pointermove", e => {
-      if (!canvas.hasPointerCapture(e.pointerId)) {
-        return;
-      }
-
-      yaw -= e.movementX * 0.01;
-      pitch = Math.min(1.55, Math.max(0.06, pitch + e.movementY * 0.01));
-      requestRender();
-    });
-    canvas.addEventListener("wheel", e => {
-      const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvas.height : 1;
-      e.preventDefault();
-      distance = Math.min(900, Math.max(6, distance * Math.exp(e.deltaY * scale * 0.001)));
-      requestRender();
-    }, { passive: false });
 
     function resize() {
       canvas.width = window.innerWidth;
       canvas.height = window.innerHeight;
       gl.viewport(0, 0, canvas.width, canvas.height);
-      requestRender();
     }
 
     window.addEventListener("resize", resize);
     resize();
+    requestAnimationFrame(frame);
   </script>
 </body>
 </html>

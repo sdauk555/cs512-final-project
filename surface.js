@@ -63,7 +63,7 @@ bool intersectSidewalk(Ray ray, float limit, out float t, out vec3 normal) {
     }
 
     t = enter;
-    for (int i = 0; i < size.x + size.y; i++) {
+    for (int i = 0; i < 64; i++) {
         if (texelFetch(streetLayout, cell, 0).r == CONCRETE) return true;
 
         t = min(next.x, next.y);
@@ -105,7 +105,26 @@ vec3 surfaceColor(uint material, vec3 point, vec3 normal, float distanceToHit) {
     float grain = (surfaceNoise(p * 36.0) - 0.5) * detail;
     if (material == GRASS) {
         float patches = 0.65 * surfaceNoise(p * 0.7) + 0.35 * surfaceNoise(p * 4.0);
-        return mix(vec3(0.11, 0.23, 0.055), vec3(0.38, 0.48, 0.14), patches) + grain * 0.12;
+        vec3 grass = mix(vec3(0.11, 0.23, 0.055), vec3(0.38, 0.48, 0.14), patches);
+
+        float outOfCity = smoothstep(0.75, 0.92, length(p / vec2(176.0, 154.0)));
+        if (outOfCity > 0.0) {
+            vec2 plot = floor(p / 28.0);
+            vec2 plotUV = fract(p / 28.0);
+            float plotRand = surfaceHash(plot);
+            vec2 edge = min(plotUV, 1.0 - plotUV);
+            float border = smoothstep(0.03, 0.08, min(edge.x, edge.y));
+            if (plotRand > 0.58) {
+                float rows = 0.035 * sin((plotRand > 0.79 ? p.x : p.y) * 2.2) * detail;
+                vec3 dirt = mix(vec3(0.31, 0.20, 0.11), vec3(0.42, 0.29, 0.17), surfaceHash(plot + 7.1)) + rows;
+                grass = mix(grass, dirt, border * outOfCity);
+            } else if (plotRand > 0.36) {
+                vec3 crop = mix(vec3(0.28, 0.37, 0.12), vec3(0.44, 0.43, 0.17), surfaceHash(plot + 3.3));
+                grass = mix(grass, crop, border * outOfCity * 0.8);
+            }
+        }
+
+        return grass + grain * 0.12;
     }
     if (material == CONCRETE) {
         vec2 slab = (p - streetOrigin) / STREET_CELL;

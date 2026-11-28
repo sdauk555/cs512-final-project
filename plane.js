@@ -125,4 +125,24 @@ HitData intersectPlane(Ray ray, vec3 pos, mat3 rot) {
     }
 
     return best;
+}
+
+bool intersectPlaneShadow(Ray ray, vec3 pos, mat3 rot, float maxDist) {
+    mat3 inv = transpose(rot);
+    Ray local = Ray(inv * (ray.origin - pos), inv * ray.direction);
+
+    float t;
+    vec3 n;
+    if (!intersectSphere(local, vec3(0.0, 0.0, 0.3), 2.6, t, n)) {
+        return false;
+    }
+
+    if (planeBody(local, vec3(0.0, 0.0, 0.2), 0.35, 1.2, t, n) && t < maxDist) return true;
+    if (planeNose(local, vec3(0.0, 0.0, -1.5), 0.35, 0.5, t, n) && t < maxDist) return true;
+    if (planeTail(local, vec3(0.0, 0.0, 2.0), 0.35, 0.6, t, n) && t < maxDist) return true;
+    if (intersectBox(local, vec3(0.0, -0.05, 0.1), vec3(1.7, 0.04, 0.35), t, n) && t < maxDist) return true;
+    if (intersectBox(local, vec3(0.0, 0.05, 2.0), vec3(0.75, 0.03, 0.2), t, n) && t < maxDist) return true;
+    if (intersectBox(local, vec3(0.0, 0.4, 2.0), vec3(0.03, 0.4, 0.25), t, n) && t < maxDist) return true;
+
+    return false;
 }`;

@@ -3,7 +3,7 @@ const rayTracer = `#version 300 es
     precision highp int;
     // Elevated daylight illuminates the upper stories as well as the streets.
     const vec3 LIGHT = vec3(-400.0, 650.0, 350.0);
-    const int MAX_BOUNCES = 6;
+    const int MAX_BOUNCES = 4;
     const float GLASS_IOR = 1.5;
     const float SCHLICK_THRESHOLD = 0.01;
     const float SHININESS = 64.0;
@@ -172,15 +172,19 @@ const rayTracer = `#version 300 es
 
     ${PLANE}
     ${SURFACE}
-    ${BUILDING.shader}
     ${CITY.shader}
 
     HitData traceScene(Ray ray) {
         HitData hit = intersectPlane(ray, planePos, planeRot);
         intersectCity(ray, hit);
-        intersectBuildings(ray, hit);
         intersectSurface(ray, hit);
         return hit;
+    }
+
+    bool isShadowed(Ray ray, float maxDist) {
+        if (intersectPlaneShadow(ray, planePos, planeRot, maxDist)) return true;
+        if (intersectCityShadow(ray, maxDist)) return true;
+        return false;
     }
 
     vec3 skyColor(vec3 dir) {
@@ -193,7 +197,26 @@ const rayTracer = `#version 300 es
         vec3 sunColor = vec3(1.0, 0.92, 0.75);
         float disc = smoothstep(0.998, 0.999, s);
         float glow = pow(s, 64.0) * 0.5 + pow(s, 8.0) * 0.15;
-        return sky + sunColor * (glow + disc * 4.0);
+        sky += sunColor * (glow + disc * 4.0);
+
+        if (dir.y > -0.02) {
+            vec2 hd = normalize(dir.xz + vec2(1e-5));
+            float farPeak = 0.03 + 0.07 * surfaceNoise(hd * 3.5) + 0.03 * surfaceNoise(hd * 8.0);
+            float nearPeak = 0.015 + 0.035 * surfaceNoise(hd * 5.0 + 9.0) + 0.015 * surfaceNoise(hd * 12.0);
+            float farMask = 1.0 - smoothstep(farPeak - 0.004, farPeak + 0.004, dir.y);
+            float nearMask = 1.0 - smoothstep(nearPeak - 0.003, nearPeak + 0.003, dir.y);
+
+            float sunLit = 0.5 + 0.5 * dot(vec3(hd.x, 0.2, hd.y), sunDir);
+            vec3 farColor = mix(vec3(0.54, 0.65, 0.77), horizon, 1.0 - smoothstep(0.0, farPeak, dir.y) * 0.65);
+            farColor *= 0.88 + 0.16 * sunLit;
+            vec3 nearColor = mix(vec3(0.36, 0.46, 0.45), horizon, 1.0 - smoothstep(0.0, nearPeak, dir.y) * 0.55);
+            nearColor *= 0.85 + 0.2 * sunLit;
+
+            sky = mix(sky, farColor, farMask);
+            sky = mix(sky, nearColor, nearMask);
+        }
+
+        return sky;
     }
 
     vec3 trace(Ray ray) {
@@ -204,8 +227,9 @@ const rayTracer = `#version 300 es
         int pendingDepths[MAX_BOUNCES];
         int pending = 0;
         int depth = 0;
+        float firstHitDist = -1.0;
 
-        for (int step = 0; step < 48; step++) {
+        for (int step = 0; step < 16; step++) {
             if (depth >= MAX_BOUNCES || max(attenuation.r, max(attenuation.g, attenuation.b)) < 0.01) {
                 if (pending == 0) break;
                 pending--;
@@ -219,6 +243,9 @@ const rayTracer = `#version 300 es
                 color += attenuation * skyColor(ray.direction);
                 depth = MAX_BOUNCES;
                 continue;
+            }
+            if (firstHitDist < 0.0) {
+                firstHitDist = hit.t;
             }
 
             if (hit.isGlass) {
@@ -264,17 +291,7 @@ const rayTracer = `#version 300 es
             float dist = length(toLight);
             vec3 L = toLight / dist;
             Ray shadow = Ray(hit.point + hit.normal * 0.001, L);
-            float visible = 1.0;
-            float remaining = dist;
-            for (int pane = 0; pane < 10; pane++) {
-                HitData blocker = traceScene(shadow);
-                if (!blocker.hit || blocker.t >= remaining) break;
-                if (!blocker.isGlass) { visible = 0.0; break; }
-                visible *= 0.96;
-                remaining -= blocker.t + 0.001;
-                shadow.origin = blocker.point + L * 0.001;
-                if (pane == 9) visible = 0.0;
-            }
+            float visible = isShadowed(shadow, dist) ? 0.0 : 1.0;
             float diff = max(dot(hit.normal, L), 0.0) * visible;
             vec3 V = -ray.direction;
             vec3 R = reflect(-L, hit.normal);
@@ -288,6 +305,11 @@ const rayTracer = `#version 300 es
 
             attenuation *= hit.reflectivity * hit.color;
             ray = Ray(hit.point + hit.normal * 0.001, reflect(ray.direction, hit.normal));
+        }
+
+        if (firstHitDist > 0.0) {
+            float fog = 1.0 - exp(-firstHitDist * 0.0018);
+            color = mix(color, vec3(0.85, 0.93, 1.00), clamp(fog, 0.0, 0.96));
         }
 
         return color;

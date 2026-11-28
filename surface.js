@@ -10,6 +10,14 @@ const uint GRASS = ${STREET.MATERIAL.grass}u;
 const uint CONCRETE = ${STREET.MATERIAL.concrete}u;
 const uint STRIPE_X = ${STREET.MATERIAL.stripeX}u;
 const uint STRIPE_Z = ${STREET.MATERIAL.stripeZ}u;
+const float CORN_ROW_SPACING = 1.5;
+const float CORN_ROW_INSET = 0.31;
+const float CORN_HEIGHT = 1.55;
+const vec2 CORNFIELD_SIZE = vec2(432.0, 468.0);
+
+vec2 cornfieldStart() {
+    return vec2(-CORNFIELD_SIZE.x * 0.5, streetOrigin.y - 12.0 - CORNFIELD_SIZE.y);
+}
 
 bool inStreetGrid(ivec2 cell, ivec2 size) {
     return all(greaterThanEqual(cell, ivec2(0))) && all(lessThan(cell, size));
@@ -99,15 +107,89 @@ float surfaceNoise(vec2 p) {
                mix(surfaceHash(cell + vec2(0, 1)), surfaceHash(cell + vec2(1, 1)), f.x), f.y);
 }
 
+bool intersectCornRows(Ray ray, float limit, out float t, out vec3 normal) {
+    vec2 start = cornfieldStart();
+    vec2 end = start + CORNFIELD_SIZE;
+    vec3 low = vec3(start.x, GROUND_Y, start.y);
+    vec3 high = vec3(end.x, GROUND_Y + CORN_HEIGHT, end.y);
+    float enter = 0.001;
+    float leave = limit;
+    vec3 enterNormal = vec3(0.0);
+    vec3 leaveNormal = vec3(0.0);
+    for (int axis = 0; axis < 3; axis++) {
+        float d = ray.direction[axis];
+        float o = ray.origin[axis];
+        if (abs(d) < 1e-6) {
+            if (o < low[axis] || o > high[axis]) return false;
+            continue;
+        }
+        float a = (low[axis] - o) / d;
+        float b = (high[axis] - o) / d;
+        if (min(a, b) > enter) {
+            enter = min(a, b);
+            enterNormal = vec3(0.0);
+            enterNormal[axis] = -sign(d);
+        }
+        if (max(a, b) < leave) {
+            leave = max(a, b);
+            leaveNormal = vec3(0.0);
+            leaveNormal[axis] = sign(d);
+        }
+        if (enter >= leave) return false;
+    }
+
+    float x = ray.origin.x + enter * ray.direction.x - start.x;
+    float row = floor(x / CORN_ROW_SPACING);
+    float left = row * CORN_ROW_SPACING + CORN_ROW_INSET;
+    float right = left + CORN_ROW_SPACING - 2.0 * CORN_ROW_INSET;
+    float dx = ray.direction.x;
+    bool insideRow = x >= left && x <= right;
+    // Within the field bounds, the first periodic row boundary is sufficient.
+    if (!insideRow) {
+        if (abs(dx) < 1e-6) return false;
+        float boundary = dx > 0.0
+            ? left + (x > right ? CORN_ROW_SPACING : 0.0)
+            : right - (x < left ? CORN_ROW_SPACING : 0.0);
+        t = enter + (boundary - x) / dx;
+        normal = vec3(-sign(dx), 0.0, 0.0);
+        return t < leave;
+    }
+
+    if (enter > 0.001) {
+        t = enter;
+        normal = enterNormal;
+        return true;
+    }
+    float sideExit = abs(dx) > 1e-6 ? enter + ((dx > 0.0 ? right : left) - x) / dx : 1e10;
+    t = min(sideExit, leave);
+    normal = sideExit < leave ? vec3(sign(dx), 0.0, 0.0) : leaveNormal;
+    return t > 0.001 && t < limit;
+}
+
+vec3 cornColor(vec3 point, vec3 normal, float distanceToHit) {
+    float detail = 1.0 - smoothstep(18.0, 85.0, distanceToHit);
+    float leaves = mix(0.5, surfaceNoise(point.xz * vec2(7.0, 4.0) + point.y * 3.0), detail);
+    float stand = surfaceNoise(point.xz * vec2(0.38, 0.15));
+    vec3 green = mix(vec3(0.14, 0.24, 0.045), vec3(0.35, 0.40, 0.09), leaves);
+    vec3 gold = mix(vec3(0.32, 0.34, 0.08), vec3(0.60, 0.51, 0.16), leaves);
+    float tops = clamp((point.y - GROUND_Y) / CORN_HEIGHT, 0.0, 1.0);
+    return mix(green, gold, tops * (0.5 + 0.5 * stand)) * (0.72 + 0.28 * max(normal.y, 0.0));
+}
+
 vec3 surfaceColor(uint material, vec3 point, vec3 normal, float distanceToHit) {
     vec2 p = point.xz;
     float detail = 1.0 - smoothstep(6.0, 30.0, distanceToHit);
     float grain = (surfaceNoise(p * 36.0) - 0.5) * detail;
     if (material == GRASS) {
+        vec2 field = p - cornfieldStart();
+        if (all(greaterThanEqual(field, vec2(0.0))) && all(lessThan(field, CORNFIELD_SIZE))) {
+            return vec3(0.30, 0.21, 0.105) + grain * 0.14;
+        }
         float patches = 0.65 * surfaceNoise(p * 0.7) + 0.35 * surfaceNoise(p * 4.0);
         vec3 grass = mix(vec3(0.11, 0.23, 0.055), vec3(0.38, 0.48, 0.14), patches);
 
-        float outOfCity = smoothstep(0.75, 0.92, length(p / vec2(176.0, 154.0)));
+        vec2 cityHalfSize = vec2(textureSize(streetLayout, 0)) * (STREET_CELL * 0.5);
+        float outOfCity = smoothstep(0.75, 0.92, length(p / cityHalfSize));
         if (outOfCity > 0.0) {
             vec2 plot = floor(p / 28.0);
             vec2 plotUV = fract(p / 28.0);
@@ -151,6 +233,11 @@ void intersectSurface(Ray ray, inout HitData hit) {
     float limit = ground > 0.001 ? min(hit.t, ground) : hit.t;
     float t;
     vec3 normal;
+    if (intersectCornRows(ray, limit, t, normal)) {
+        vec3 point = ray.origin + ray.direction * t;
+        hit = HitData(true, t, point, normal, cornColor(point, normal, t), 0.0, 0.0, false);
+        return;
+    }
     uint material;
     if (intersectSidewalk(ray, limit, t, normal)) {
         material = CONCRETE;

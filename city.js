@@ -1,6 +1,10 @@
 // Seeded blocks, tightly packed lots, and a spatial index for analytic ray tracing.
 const CITY = (() => {
-    const WIDTH = 352, DEPTH = 308, GRID_CELL = 12, CELL_CAPACITY = 16;
+    const CITY_SCALE = 3;
+    const WIDTH = 792, DEPTH = 694;
+    const GRID_CELL = 12, CELL_CAPACITY = 16;
+    const BUILDINGS_PER_ROW = 256, CELLS_PER_ROW = 64;
+    const MAX_GRID_STEPS = Math.ceil(WIDTH / GRID_CELL) + Math.ceil(DEPTH / GRID_CELL);
     const BASE_Y = -0.75;
 
     function generate(seed = 512) {
@@ -15,7 +19,7 @@ const CITY = (() => {
         function road(x0, z0, x1, z1, axis, width) {
             roads.push({ x0, z0, x1, z1, axis, width });
         }
-        road(-176, 0, 176, 0, 0, 4.5);
+        road(origin[0], 0, -origin[0], 0, 0, 4.5);
 
         function divide(x0, z0, x1, z1, depth = 0) {
             const w = x1 - x0, d = z1 - z0;
@@ -42,8 +46,8 @@ const CITY = (() => {
                 divide(x0, cut + half, x1, z1, depth + 1);
             }
         }
-        divide(-169.5, -147.5, 169.5, -3.25);
-        divide(-169.5, 3.25, 169.5, 147.5);
+        divide(origin[0] + 6.5, origin[1] + 6.5, -origin[0] - 6.5, -3.25);
+        divide(origin[0] + 6.5, 3.25, -origin[0] - 6.5, -origin[1] - 6.5);
 
         for (const block of blocks) {
             const w = block.x1 - block.x0, d = block.z1 - block.z0;
@@ -63,7 +67,8 @@ const CITY = (() => {
                 const x = (xs[column] + xs[column + 1]) / 2;
                 const z = (zs[row] + zs[row + 1]) / 2;
                 const gap = between(0.35, 0.7);
-                const downtown = Math.exp(-((x + 25) ** 2 / 7200 + (z + 26) ** 2 / 5000));
+                const downtown = Math.exp(-((x / CITY_SCALE + 25) ** 2 / 7200
+                    + (z / CITY_SCALE + 26) ** 2 / 5000));
                 const distNorm = Math.hypot(x / (WIDTH * 0.5), z / (DEPTH * 0.5));
                 const cityFade = Math.min(1, Math.max(0, (1.0 - distNorm) / 0.45));
                 if (distNorm > 0.96 || (distNorm > 0.55 && random() > cityFade * 0.85 + 0.12)) continue;
@@ -133,7 +138,8 @@ const CITY = (() => {
     }
 
     function upload(gl, program, city) {
-        const data = new Float32Array(city.buildings.length * 12);
+        const buildingRows = Math.ceil(city.buildings.length / BUILDINGS_PER_ROW);
+        const data = new Float32Array(buildingRows * BUILDINGS_PER_ROW * 12);
         city.buildings.forEach((b, i) => data.set([b.x, BASE_Y, b.z, b.height,
             b.halfWidth, b.halfDepth, b.style, b.variation, ...b.color, 0], i * 12));
         function texture(unit, internal, width, height, format, type, pixels) {
@@ -145,8 +151,11 @@ const CITY = (() => {
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         }
-        texture(3, gl.RGBA32F, 3, city.buildings.length, gl.RGBA, gl.FLOAT, data);
-        texture(4, gl.R32I, CELL_CAPACITY, city.gridWidth * city.gridHeight, gl.RED_INTEGER, gl.INT, city.indices);
+        const indexRows = Math.ceil(city.gridWidth * city.gridHeight / CELLS_PER_ROW);
+        const indices = new Int32Array(indexRows * CELLS_PER_ROW * CELL_CAPACITY);
+        indices.set(city.indices);
+        texture(3, gl.RGBA32F, BUILDINGS_PER_ROW * 3, buildingRows, gl.RGBA, gl.FLOAT, data);
+        texture(4, gl.R32I, CELLS_PER_ROW * CELL_CAPACITY, indexRows, gl.RED_INTEGER, gl.INT, indices);
         gl.uniform1i(gl.getUniformLocation(program, "cityBuildings"), 3);
         gl.uniform1i(gl.getUniformLocation(program, "cityIndex"), 4);
         gl.uniform2i(gl.getUniformLocation(program, "cityGridSize"), city.gridWidth, city.gridHeight);
@@ -158,8 +167,18 @@ uniform highp sampler2D cityBuildings;
 uniform highp isampler2D cityIndex;
 uniform ivec2 cityGridSize;
 uniform float cityMaxHeight;
+uniform bool uPerformanceMode;
 const vec2 CITY_ORIGIN = vec2(${-WIDTH / 2}.0, ${-DEPTH / 2}.0);
 const float CITY_CELL = ${GRID_CELL}.0;
+
+ivec2 cityBuildingTexel(int id) {
+    return ivec2((id % ${BUILDINGS_PER_ROW}) * 3, id / ${BUILDINGS_PER_ROW});
+}
+
+int cityBuildingId(int cell, int slot) {
+    ivec2 texel = ivec2((cell % ${CELLS_PER_ROW}) * ${CELL_CAPACITY} + slot, cell / ${CELLS_PER_ROW});
+    return texelFetch(cityIndex, texel, 0).r - 1;
+}
 
 void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float variation,
               inout HitData hit) {
@@ -187,13 +206,15 @@ void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float va
         vec2 edge = size.xz - abs(p.xz - center.xz);
         if (min(edge.x, edge.y) < 0.15) color = stone;
     }
-    hit = HitData(true, t, p, normal, color, window ? 0.16 : 0.0, window ? 0.3 : 0.08, false);
+    float reflectivity = window && !uPerformanceMode ? 0.16 : 0.00;
+    hit = HitData(true, t, p, normal, color, reflectivity, window ? 0.3 : 0.08, false);
 }
 
 void cityBuilding(Ray ray, int id, inout HitData hit) {
-    vec4 b = texelFetch(cityBuildings, ivec2(0, id), 0);
-    vec4 info = texelFetch(cityBuildings, ivec2(1, id), 0);
-    vec3 stone = texelFetch(cityBuildings, ivec2(2, id), 0).rgb;
+    ivec2 texel = cityBuildingTexel(id);
+    vec4 b = texelFetch(cityBuildings, texel, 0);
+    vec4 info = texelFetch(cityBuildings, texel + ivec2(1, 0), 0);
+    vec3 stone = texelFetch(cityBuildings, texel + ivec2(2, 0), 0).rgb;
     Ray local = Ray(ray.origin - b.xyz, ray.direction);
     float t; vec3 n;
     if (!intersectBox(local, vec3(0.0, (b.w + 2.5) * 0.5, 0.0), vec3(info.x, (b.w + 2.5) * 0.5, info.y), t, n)) return;
@@ -237,10 +258,10 @@ void intersectCity(Ray ray, inout HitData hit) {
         next[axis] = (boundary - ray.origin.xz[axis]) / ray.direction.xz[axis];
         delta[axis] = CITY_CELL / abs(ray.direction.xz[axis]);
     }
-    for (int step = 0; step < 64; step++) {
+    for (int step = 0; step < ${MAX_GRID_STEPS}; step++) {
         int row = cell.y * cityGridSize.x + cell.x;
         for (int slot = 0; slot < ${CELL_CAPACITY}; slot++) {
-            int id = texelFetch(cityIndex, ivec2(slot, row), 0).r - 1;
+            int id = cityBuildingId(row, slot);
             if (id < 0) break;
             cityBuilding(ray, id, hit);
         }
@@ -254,8 +275,9 @@ void intersectCity(Ray ray, inout HitData hit) {
 }
 
 bool cityBuildingShadow(Ray ray, int id, float maxDist) {
-    vec4 b = texelFetch(cityBuildings, ivec2(0, id), 0);
-    vec4 info = texelFetch(cityBuildings, ivec2(1, id), 0);
+    ivec2 texel = cityBuildingTexel(id);
+    vec4 b = texelFetch(cityBuildings, texel, 0);
+    vec4 info = texelFetch(cityBuildings, texel + ivec2(1, 0), 0);
     Ray local = Ray(ray.origin - b.xyz, ray.direction);
     float t; vec3 n;
     if (!intersectBox(local, vec3(0.0, (b.w + 2.5) * 0.5, 0.0), vec3(info.x, (b.w + 2.5) * 0.5, info.y), t, n)) return false;
@@ -301,10 +323,10 @@ bool intersectCityShadow(Ray ray, float maxDist) {
         next[axis] = (boundary - ray.origin.xz[axis]) / ray.direction.xz[axis];
         delta[axis] = CITY_CELL / abs(ray.direction.xz[axis]);
     }
-    for (int step = 0; step < 64; step++) {
+    for (int step = 0; step < ${MAX_GRID_STEPS}; step++) {
         int row = cell.y * cityGridSize.x + cell.x;
         for (int slot = 0; slot < ${CELL_CAPACITY}; slot++) {
-            int id = texelFetch(cityIndex, ivec2(slot, row), 0).r - 1;
+            int id = cityBuildingId(row, slot);
             if (id < 0) break;
             if (cityBuildingShadow(ray, id, maxDist)) return true;
         }

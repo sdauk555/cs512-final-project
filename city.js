@@ -223,6 +223,15 @@ uniform vec2 cityOrigin;
 uniform vec2 citySize;
 const float CITY_CELL = ${GRID_CELL}.0;
 
+ivec2 cityBuildingTexel(int id) {
+    return ivec2((id % ${BUILDINGS_PER_ROW}) * 3, id / ${BUILDINGS_PER_ROW});
+}
+
+int cityBuildingId(int cell, int slot) {
+    ivec2 texel = ivec2((cell % ${CELLS_PER_ROW}) * ${CELL_CAPACITY} + slot, cell / ${CELLS_PER_ROW});
+    return texelFetch(cityIndex, texel, 0).r - 1;
+}
+
 void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float variation,
               inout HitData hit) {
     float t; vec3 normal;
@@ -249,13 +258,15 @@ void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float va
         vec2 edge = size.xz - abs(p.xz - center.xz);
         if (min(edge.x, edge.y) < 0.15) color = stone;
     }
-    hit = HitData(true, t, p, normal, color, window ? 0.16 : 0.0, window ? 0.3 : 0.08, false);
+    float reflectivity = window && !uPerformanceMode ? 0.16 : 0.00;
+    hit = HitData(true, t, p, normal, color, reflectivity, window ? 0.3 : 0.08, false);
 }
 
 void cityBuilding(Ray ray, int id, inout HitData hit) {
-    vec4 b = texelFetch(cityBuildings, ivec2(0, id), 0);
-    vec4 info = texelFetch(cityBuildings, ivec2(1, id), 0);
-    vec3 stone = texelFetch(cityBuildings, ivec2(2, id), 0).rgb;
+    ivec2 texel = cityBuildingTexel(id);
+    vec4 b = texelFetch(cityBuildings, texel, 0);
+    vec4 info = texelFetch(cityBuildings, texel + ivec2(1, 0), 0);
+    vec3 stone = texelFetch(cityBuildings, texel + ivec2(2, 0), 0).rgb;
     Ray local = Ray(ray.origin - b.xyz, ray.direction);
     float t; vec3 n;
     if (!intersectBox(local, vec3(0.0, (b.w + 2.5) * 0.5, 0.0), vec3(info.x, (b.w + 2.5) * 0.5, info.y), t, n)) return;
@@ -302,7 +313,7 @@ void intersectCity(Ray ray, inout HitData hit) {
     for (int step = 0; step < cityGridSize.x + cityGridSize.y; step++) {
         int row = cell.y * cityGridSize.x + cell.x;
         for (int slot = 0; slot < ${CELL_CAPACITY}; slot++) {
-            int id = texelFetch(cityIndex, ivec2(slot, row), 0).r - 1;
+            int id = cityBuildingId(row, slot);
             if (id < 0) break;
             cityBuilding(ray, id, hit);
         }
@@ -316,8 +327,9 @@ void intersectCity(Ray ray, inout HitData hit) {
 }
 
 bool cityBuildingShadow(Ray ray, int id, float maxDist) {
-    vec4 b = texelFetch(cityBuildings, ivec2(0, id), 0);
-    vec4 info = texelFetch(cityBuildings, ivec2(1, id), 0);
+    ivec2 texel = cityBuildingTexel(id);
+    vec4 b = texelFetch(cityBuildings, texel, 0);
+    vec4 info = texelFetch(cityBuildings, texel + ivec2(1, 0), 0);
     Ray local = Ray(ray.origin - b.xyz, ray.direction);
     float t; vec3 n;
     if (!intersectBox(local, vec3(0.0, (b.w + 2.5) * 0.5, 0.0), vec3(info.x, (b.w + 2.5) * 0.5, info.y), t, n)) return false;
@@ -366,7 +378,7 @@ bool intersectCityShadow(Ray ray, float maxDist) {
     for (int step = 0; step < cityGridSize.x + cityGridSize.y; step++) {
         int row = cell.y * cityGridSize.x + cell.x;
         for (int slot = 0; slot < ${CELL_CAPACITY}; slot++) {
-            int id = texelFetch(cityIndex, ivec2(slot, row), 0).r - 1;
+            int id = cityBuildingId(row, slot);
             if (id < 0) break;
             if (cityBuildingShadow(ray, id, maxDist)) return true;
         }

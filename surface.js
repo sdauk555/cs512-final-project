@@ -107,7 +107,9 @@ vec3 surfaceColor(uint material, vec3 point, vec3 normal, float distanceToHit) {
         float patches = 0.65 * surfaceNoise(p * 0.7) + 0.35 * surfaceNoise(p * 4.0);
         vec3 grass = mix(vec3(0.11, 0.23, 0.055), vec3(0.38, 0.48, 0.14), patches);
 
-        float outOfCity = smoothstep(0.75, 0.92, length(p / vec2(176.0, 154.0)));
+        vec2 cityHalfSize = vec2(textureSize(streetLayout, 0)) * STREET_CELL * 0.5;
+        vec2 cityCenter = streetOrigin + cityHalfSize;
+        float outOfCity = smoothstep(0.75, 0.92, length((p - cityCenter) / cityHalfSize));
         if (outOfCity > 0.0) {
             vec2 plot = floor(p / 28.0);
             vec2 plotUV = fract(p / 28.0);

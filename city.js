@@ -190,11 +190,33 @@ const CITY = (() => {
         return { gridWidth, gridHeight, indices, maxCellCount };
     }
 
+    // Keep each record within a row; shader lookups derive the layout from textureSize.
+    function packTexture(data, texelsPerRecord, channels, maxSize, label) {
+        const recordCount = Math.max(1, data.length / (texelsPerRecord * channels));
+        const recordsPerRow = Math.min(Math.floor(maxSize / texelsPerRecord),
+            Math.ceil(Math.sqrt(recordCount / texelsPerRecord)));
+        const width = recordsPerRow * texelsPerRecord;
+        const height = Math.ceil(recordCount / recordsPerRow);
+        if (recordsPerRow < 1 || height > maxSize) {
+            throw new RangeError(`City ${label} data exceeds the GPU texture capacity (${maxSize} x ${maxSize})`);
+        }
+        const pixels = data.length === width * height * channels
+            ? data : new data.constructor(width * height * channels);
+        if (pixels !== data) pixels.set(data);
+        return { width, height, pixels };
+    }
+
     function upload(gl, program, city) {
+        const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+        if (city.streets.width > maxSize || city.streets.height > maxSize) {
+            throw new RangeError(`City street texture (${city.streets.width} x ${city.streets.height}) exceeds the GPU limit (${maxSize}); reduce width or depth`);
+        }
         // Keep a valid texture even if an extremely sparse city has no buildings.
         const data = new Float32Array(Math.max(1, city.buildings.length) * 12);
         city.buildings.forEach((b, i) => data.set([b.x, BASE_Y, b.z, b.height,
             b.halfWidth, b.halfDepth, b.style, b.variation, ...b.color, 0], i * 12));
+        const buildingTexture = packTexture(data, 3, 4, maxSize, 'building');
+        const indexTexture = packTexture(city.indices, CELL_CAPACITY, 1, maxSize, 'spatial index');
         function texture(unit, internal, width, height, format, type, pixels) {
             gl.activeTexture(gl.TEXTURE0 + unit);
             gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
@@ -204,8 +226,10 @@ const CITY = (() => {
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         }
-        texture(3, gl.RGBA32F, 3, Math.max(1, city.buildings.length), gl.RGBA, gl.FLOAT, data);
-        texture(4, gl.R32I, CELL_CAPACITY, city.gridWidth * city.gridHeight, gl.RED_INTEGER, gl.INT, city.indices);
+        texture(3, gl.RGBA32F, buildingTexture.width, buildingTexture.height,
+            gl.RGBA, gl.FLOAT, buildingTexture.pixels);
+        texture(4, gl.R32I, indexTexture.width, indexTexture.height,
+            gl.RED_INTEGER, gl.INT, indexTexture.pixels);
         gl.uniform1i(gl.getUniformLocation(program, "cityBuildings"), 3);
         gl.uniform1i(gl.getUniformLocation(program, "cityIndex"), 4);
         gl.uniform2i(gl.getUniformLocation(program, "cityGridSize"), city.gridWidth, city.gridHeight);
@@ -221,14 +245,17 @@ uniform ivec2 cityGridSize;
 uniform float cityMaxHeight;
 uniform vec2 cityOrigin;
 uniform vec2 citySize;
+uniform bool uPerformanceMode;
 const float CITY_CELL = ${GRID_CELL}.0;
 
 ivec2 cityBuildingTexel(int id) {
-    return ivec2((id % ${BUILDINGS_PER_ROW}) * 3, id / ${BUILDINGS_PER_ROW});
+    int perRow = textureSize(cityBuildings, 0).x / 3;
+    return ivec2((id % perRow) * 3, id / perRow);
 }
 
 int cityBuildingId(int cell, int slot) {
-    ivec2 texel = ivec2((cell % ${CELLS_PER_ROW}) * ${CELL_CAPACITY} + slot, cell / ${CELLS_PER_ROW});
+    int perRow = textureSize(cityIndex, 0).x / ${CELL_CAPACITY};
+    ivec2 texel = ivec2((cell % perRow) * ${CELL_CAPACITY} + slot, cell / perRow);
     return texelFetch(cityIndex, texel, 0).r - 1;
 }
 

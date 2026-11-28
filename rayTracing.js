@@ -3,7 +3,7 @@ const rayTracer = `#version 300 es
     precision highp int;
     // Elevated daylight illuminates the upper stories as well as the streets.
     const vec3 LIGHT = vec3(-400.0, 650.0, 350.0);
-    const int MAX_BOUNCES = 4;
+    const int MAX_BOUNCES = 2;
     const float GLASS_IOR = 1.5;
     const float SCHLICK_THRESHOLD = 0.01;
     const float SHININESS = 64.0;

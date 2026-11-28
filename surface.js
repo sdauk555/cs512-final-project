@@ -236,7 +236,7 @@ void intersectSurface(Ray ray, inout HitData hit) {
     vec3 normal;
     if (intersectCornRows(ray, limit, t, normal)) {
         vec3 point = ray.origin + ray.direction * t;
-        hit = HitData(true, t, point, normal, cornColor(point, normal, t), 0.0, 0.0, false);
+        hit = HitData(true, t, point, normal, cornColor(point, normal, t), 0.0, 0.0, false, vec3(0.0));
         return;
     }
     uint material;
@@ -250,5 +250,5 @@ void intersectSurface(Ray ray, inout HitData hit) {
     }
 
     vec3 point = ray.origin + ray.direction * t;
-    hit = HitData(true, t, point, normal, surfaceColor(material, point, normal, t), 0.0, 0.0, false);
+    hit = HitData(true, t, point, normal, surfaceColor(material, point, normal, t), 0.0, 0.0, false, vec3(0.0));
 }`;

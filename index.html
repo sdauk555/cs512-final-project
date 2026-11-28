@@ -201,6 +201,8 @@
     const cameraRotationLoc = gl.getUniformLocation(prog, "uCameraRotation");
     const firstPersonLoc = gl.getUniformLocation(prog, "uFirstPerson");
     const exhaustPowerLoc = gl.getUniformLocation(prog, "planeExhaustPower");
+    const sunDirectionLoc = gl.getUniformLocation(prog, "uSunDirection");
+    const dayNightCycleMs = 240_000;
     const { camera, readFlightInput } = FlightMovement.attachControls(canvas);
 
     function render() {
@@ -216,7 +218,13 @@
     }
 
     let previousFrameTime;
+    let cycleStartTime;
     function frame(time) {
+      cycleStartTime ??= time;
+      const orbitAngle = Math.PI / 3
+        - 2 * Math.PI * (((time - cycleStartTime) % dayNightCycleMs) / dayNightCycleMs);
+      const horizontal = Math.cos(orbitAngle);
+      gl.uniform3f(sunDirectionLoc, -0.8 * horizontal, Math.sin(orbitAngle), 0.6 * horizontal);
       const dt = Math.min((time - (previousFrameTime ?? time)) / 1000, 0.05);
       previousFrameTime = time;
       const input = readFlightInput();

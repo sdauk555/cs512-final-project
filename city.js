@@ -266,14 +266,18 @@ void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float va
     vec3 p = ray.origin + ray.direction * t;
     vec3 color = stone;
     bool window = false;
+    float pane = 0.0;
+    vec2 paneId = vec2(0.0);
     if (abs(normal.y) < 0.5) {
         float across = abs(normal.z) > 0.5 ? p.x : p.z;
-        float u = fract(across / (style == 3.0 ? 0.85 : 0.72));
+        float paneWidth = style == 3.0 ? 0.85 : 0.72;
+        float u = fract(across / paneWidth);
         float v = fract(p.y / ${BUILDING.FLOOR_HEIGHT});
         window = u > 0.17 && u < 0.83 && v > 0.23 && v < 0.84;
         if (style == 3.0) window = u > 0.04 && u < 0.96 && v > 0.10;
         if (window) {
-            float pane = fract(sin(dot(floor(vec2(across / 0.72, p.y / 1.5)), vec2(12.9898, 78.233)) + variation * 51.0) * 43758.5453);
+            paneId = floor(vec2(across / paneWidth, p.y / ${BUILDING.FLOOR_HEIGHT}));
+            pane = fract(sin(dot(paneId, vec2(12.9898, 78.233)) + variation * 51.0) * 43758.5453);
             color = mix(vec3(0.16, 0.25, 0.31), vec3(0.40, 0.53, 0.59), pane * 0.65 + variation * 0.35);
         } else if (style == 1.0) {
             vec2 brick = vec2(p.y / 0.18, across / 0.42 + step(0.5, fract(p.y / 0.36)) * 0.5);
@@ -286,7 +290,29 @@ void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float va
         if (min(edge.x, edge.y) < 0.15) color = stone;
     }
     float reflectivity = window && !uPerformanceMode ? 0.16 : 0.00;
-    hit = HitData(true, t, p, normal, color, reflectivity, window ? 0.3 : 0.08, false);
+    vec3 emission = vec3(0.0);
+    if (window) {
+        // Spread switch times evenly over 35 seconds of the four-minute orbit.
+        const float switchSpan = 6.2831853 * (35.0 / 240.0);
+        float elevation = asin(clamp(uSunDirection.y, -1.0, 1.0));
+        float switchProgress = (0.10 - elevation) / switchSpan;
+        if (switchProgress > 0.0 && pane < 0.40) {
+            // Seed the schedule with the building, facade, and pane.
+            float facade = dot(normal.xz, vec2(1.0, 2.0));
+            float switchTime = fract(sin(dot(paneId, vec2(31.413, 17.719))
+                + variation * 251.73 + facade * 5.81) * 43758.5453);
+            float lit = step(switchTime, switchProgress);
+            float tint = fract(pane * 137.17 + variation);
+            vec3 amber = vec3(1.0, 0.64, 0.30);
+            vec3 warmWhite = vec3(1.0, 0.89, 0.74);
+            vec3 paleYellow = vec3(1.0, 0.86, 0.46);
+            vec3 lightColor = tint < 0.5
+                ? mix(amber, warmWhite, tint * 2.0)
+                : mix(warmWhite, paleYellow, tint * 2.0 - 1.0);
+            emission = lightColor * (lit * 0.75);
+        }
+    }
+    hit = HitData(true, t, p, normal, color, reflectivity, window ? 0.3 : 0.08, false, emission);
 }
 
 void cityBuilding(Ray ray, int id, inout HitData hit) {

@@ -180,6 +180,7 @@ HitData intersectPlane(Ray ray, vec3 pos, mat3 rot) {
     best.reflectivity = 0.0;
     best.specular = 0.9;
     best.isGlass = false;
+    best.emission = vec3(0.0);
 
     mat3 inv = transpose(rot);
     Ray local = Ray(inv * (ray.origin - pos), inv * ray.direction);

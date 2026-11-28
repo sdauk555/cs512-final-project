@@ -1,8 +1,7 @@
 const rayTracer = `#version 300 es
     precision highp float;
     precision highp int;
-    // Elevated daylight illuminates the upper stories as well as the streets.
-    const vec3 LIGHT = vec3(-400.0, 650.0, 350.0);
+    uniform vec3 uSunDirection;
     const int MAX_BOUNCES = 2;
     const float GLASS_IOR = 1.5;
     const float SCHLICK_THRESHOLD = 0.01;
@@ -22,7 +21,16 @@ const rayTracer = `#version 300 es
         float reflectivity;
         float specular;
         bool isGlass;
+        vec3 emission;
     };
+
+    float daylightAmount() {
+        return smoothstep(-0.30, 0.32, uSunDirection.y);
+    }
+
+    vec3 horizonColor(float daylight) {
+        return mix(vec3(0.035, 0.055, 0.11), vec3(0.85, 0.93, 1.0), daylight);
+    }
 
     bool intersectBox(Ray ray, vec3 center, vec3 halfExtents, out float t, out vec3 normal) {
         vec3 t0s = (center - halfExtents - ray.origin) / ray.direction;
@@ -189,15 +197,19 @@ const rayTracer = `#version 300 es
 
     vec3 skyColor(vec3 dir) {
         float t = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-        vec3 horizon = vec3(0.85, 0.93, 1.00);
-        vec3 zenith = vec3(0.25, 0.55, 0.95);
+        float daylight = daylightAmount();
+        vec3 horizon = horizonColor(daylight);
+        vec3 zenith = mix(vec3(0.005, 0.01, 0.035), vec3(0.25, 0.55, 0.95), daylight);
         vec3 sky = mix(horizon, zenith, pow(t, 0.7));
-        vec3 sunDir = normalize(LIGHT);
+        vec3 sunDir = uSunDirection;
         float s = max(dot(dir, sunDir), 0.0);
         vec3 sunColor = vec3(1.0, 0.92, 0.75);
         float disc = smoothstep(0.998, 0.999, s);
         float glow = pow(s, 64.0) * 0.5 + pow(s, 8.0) * 0.15;
-        sky += sunColor * (glow + disc * 4.0);
+        sky += sunColor * (glow + disc * 4.0) * smoothstep(-0.04, 0.04, sunDir.y);
+        float twilight = 1.0 - smoothstep(0.0, 0.44, abs(sunDir.y));
+        sky += vec3(0.38, 0.13, 0.045) * twilight * pow(s, 6.0)
+            * (1.0 - smoothstep(0.0, 0.4, abs(dir.y)));
 
         if (dir.y > -0.02) {
             vec2 hd = normalize(dir.xz + vec2(1e-5));
@@ -212,10 +224,15 @@ const rayTracer = `#version 300 es
             vec3 nearColor = mix(vec3(0.36, 0.46, 0.45), horizon, 1.0 - smoothstep(0.0, nearPeak, dir.y) * 0.55);
             nearColor *= 0.85 + 0.2 * sunLit;
 
-            sky = mix(sky, farColor, farMask);
-            sky = mix(sky, nearColor, nearMask);
+            float hillLight = mix(0.18, 1.0, daylight);
+            sky = mix(sky, farColor * hillLight, farMask);
+            sky = mix(sky, nearColor * hillLight, nearMask);
         }
 
+        float moon = max(dot(dir, -sunDir), 0.0);
+        float moonDisc = smoothstep(0.99935, 0.99955, moon);
+        sky += vec3(0.65, 0.79, 1.0) * (0.06 * pow(moon, 120.0) + moonDisc)
+            * smoothstep(-0.01, 0.07, -sunDir.y) * smoothstep(0.0, 0.025, dir.y);
         return sky;
     }
 
@@ -228,6 +245,12 @@ const rayTracer = `#version 300 es
         int pending = 0;
         int depth = 0;
         float firstHitDist = -1.0;
+        float daylight = daylightAmount();
+        bool sunAboveHorizon = uSunDirection.y >= 0.0;
+        vec3 lightDirection = sunAboveHorizon ? uSunDirection : -uSunDirection;
+        vec3 lightColor = sunAboveHorizon ? vec3(1.0, 0.95, 0.85) : vec3(0.46, 0.62, 1.0);
+        float lightStrength = smoothstep(0.0, 0.32, lightDirection.y)
+            * (sunAboveHorizon ? 0.85 : 0.14);
 
         for (int step = 0; step < 16; step++) {
             if (depth >= MAX_BOUNCES || max(attenuation.r, max(attenuation.g, attenuation.b)) < 0.01) {
@@ -289,17 +312,18 @@ const rayTracer = `#version 300 es
                 continue;
             }
 
-            vec3 toLight = LIGHT - hit.point;
-            float dist = length(toLight);
-            vec3 L = toLight / dist;
-            Ray shadow = Ray(hit.point + hit.normal * 0.001, L);
-            float visible = isShadowed(shadow, dist) ? 0.0 : 1.0;
-            float diff = max(dot(hit.normal, L), 0.0) * visible;
-            vec3 V = -ray.direction;
-            vec3 R = reflect(-L, hit.normal);
-            float spec = pow(max(dot(R, V), 0.0), SHININESS) * visible;
-            vec3 shading = hit.color * (0.2 + 0.8 * diff) + vec3(hit.specular * spec);
-            color += attenuation * shading * (1.0 - hit.reflectivity);
+            vec3 shading = hit.color * mix(0.075, 0.22, daylight);
+            float diffuse = dot(hit.normal, lightDirection);
+            if (diffuse > 0.0 && lightStrength > 0.0) {
+                Ray shadow = Ray(hit.point + hit.normal * 0.001, lightDirection);
+                if (!isShadowed(shadow, 1e20)) {
+                    vec3 reflectedLight = reflect(-lightDirection, hit.normal);
+                    float specular = pow(max(dot(reflectedLight, -ray.direction), 0.0), SHININESS);
+                    shading += lightColor * lightStrength
+                        * (hit.color * diffuse + hit.specular * specular);
+                }
+            }
+            color += attenuation * (shading * (1.0 - hit.reflectivity) + hit.emission);
             if (hit.reflectivity == 0.0) {
                 depth = MAX_BOUNCES;
                 continue;
@@ -311,7 +335,7 @@ const rayTracer = `#version 300 es
 
         if (firstHitDist > 0.0) {
             float fog = 1.0 - exp(-firstHitDist * 0.0018);
-            color = mix(color, vec3(0.85, 0.93, 1.00), clamp(fog, 0.0, 0.96));
+            color = mix(color, horizonColor(daylight), clamp(fog, 0.0, 0.96));
         }
 
         return color;

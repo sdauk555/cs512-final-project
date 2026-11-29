@@ -81,30 +81,27 @@ const FlightMovement = (() => {
     }
 
     // Angles are radians and acceleration is in world units per second squared.
-    function update(dt, { acceleration = 0, pitchInput = 0, rollInput = 0 } = {}) {
+    function update(dt, { acceleration = 0, pitchInput = 0, rollInput = 0, yawInput = 0, levelFlight = false } = {}) {
       const pitchStep = stepRate(pitchRate, pitchInput, pitchAcceleration, maxPitchRate, dt);
       const rollStep = stepRate(rollRate, rollInput, rollAcceleration, maxRollRate, dt);
       pitchRate = pitchStep.rate;
       rollRate = rollStep.rate;
 
-      // leveling values when there is no input for the plane
       let levelPitch = 0;
       let levelRoll = 0;
-      const noseAngle = Math.asin(Math.max(-1, Math.min(1, -rotationMatrix[7]))); // positive = nose up
-
-      // level plane pitch when no input
-      if (!pitchInput) {
+      if (levelFlight && !pitchInput) {
+        const noseAngle = Math.asin(Math.max(-1, Math.min(1, -rotationMatrix[7])));
         levelPitch = Math.max(-maxLevelingSpeed, Math.min(maxLevelingSpeed, -noseAngle * levelingRate)) * dt;
       }
-      // level plane roll when no input && check to determine if plane is faced directly up or down
-      if (!rollInput && Math.abs(rotationMatrix[7]) < 0.95) {
+      // Bank angle is ambiguous near vertical flight.
+      if (levelFlight && !rollInput && Math.abs(rotationMatrix[7]) < 0.95) {
         const bankAngle = Math.atan2(-rotationMatrix[1], rotationMatrix[4]);
         levelRoll = Math.max(-maxLevelingSpeed, Math.min(maxLevelingSpeed, -bankAngle * levelingRate)) * dt;
       }
 
       rotateLocal(1, 0, 0, pitchStep.displacement + levelPitch);  // pitch
       rotateLocal(0, 0, -1, rollStep.displacement + levelRoll);   // roll
-      rotateLocal(0, 1, 0, -rollInput * rudderRate * dt);         // yaw
+      rotateLocal(0, 1, 0, -yawInput * rudderRate * dt);          // yaw
 
       normalize(orientation);
       writeRotationMatrix(rotationMatrix, orientation);
@@ -192,11 +189,14 @@ const FlightMovement = (() => {
     const keys = new Set();
     const chasePitch = 0.22;
     const camera = { firstPerson: false, pitch: chasePitch, yaw: 0, distance: 11 };
-    const flightKeys = ["KeyW", "KeyS", "KeyA", "KeyD", "ArrowUp", "ArrowDown"];
+    const flightKeys = [
+      "KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyE", "KeyL", "ArrowUp", "ArrowDown",
+      "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight",
+    ];
 
     window.addEventListener("keydown", event => {
       if (flightKeys.includes(event.code)) {
-        event.preventDefault(); // disable scroll
+        event.preventDefault();
         keys.add(event.code);
       }
       if (event.repeat || (event.code !== "KeyC" && event.code !== "KeyV")) return;
@@ -207,20 +207,27 @@ const FlightMovement = (() => {
     window.addEventListener("keyup", event => keys.delete(event.code));
     window.addEventListener("blur", () => keys.clear());
 
-    // Mouse movement only affects camera
+    canvas.addEventListener("click", () => {
+      if (document.pointerLockElement !== canvas) {
+        canvas.requestPointerLock?.()?.catch(() => {}); // The browser can decline capture after Escape.
+      }
+    });
     window.addEventListener("mousemove", event => {
+      if (document.pointerLockElement !== canvas) return;
       camera.yaw -= event.movementX * 0.01;
       camera.pitch = Math.min(1.55, Math.max(-1.55, camera.pitch + event.movementY * 0.01));
     });
 
     function readFlightInput() {
-      const throttleUp = keys.has("ArrowUp");
-      const throttleDown = keys.has("ArrowDown");
+      const throttleUp = keys.has("ArrowUp") || keys.has("ShiftLeft") || keys.has("ShiftRight");
+      const throttleDown = keys.has("ArrowDown") || keys.has("ControlLeft") || keys.has("ControlRight");
       return {
         acceleration: throttleUp || throttleDown
           ? 20 * (Number(throttleUp) - Number(throttleDown)) : -2,
         pitchInput: Number(keys.has("KeyS")) - Number(keys.has("KeyW")),
         rollInput: Number(keys.has("KeyD")) - Number(keys.has("KeyA")),
+        yawInput: Number(keys.has("KeyE")) - Number(keys.has("KeyQ")),
+        levelFlight: keys.has("KeyL"),
       };
     }
 

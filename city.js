@@ -12,6 +12,9 @@ const CITY = (() => {
     const LAYOUT_MARGIN = 6.5, MAIN_ROAD_WIDTH = 4.5, MAIN_ROAD_CLEARANCE = 1.0;
     const BUILDING_RADIUS = 0.96, ROAD_RADIUS = 0.84;
     const CORE_OCCUPANCY = 0.97;
+    const OPEN_SPACE_FRACTION = 0.04;
+    const PARK_PATH_HALF_WIDTH = 0.75;
+    const TREE_STYLE = 4;
 
     function configure(options) {
         for (const key of Object.keys(options)) {
@@ -44,6 +47,51 @@ const CITY = (() => {
         const occupancy = radius <= 1 - config.densityTaper ? 1
             : edgeOccupancy + (innerOccupancy - edgeOccupancy) * fade;
         return { fade, occupancy };
+    }
+
+    function selectOpenSpaces(blocks, config) {
+        const candidates = [];
+        let central = -1;
+        let largestCentralArea = 0;
+        let closestDistance = Infinity;
+        for (const block of blocks) {
+            const x = (block.x0 + block.x1) / 2;
+            const z = (block.z0 + block.z1) / 2;
+            const width = block.x1 - block.x0;
+            const depth = block.z1 - block.z0;
+            const radius = normalizedRadius(x, z, config);
+            if (width < 12 || depth < 12 || radius > ROAD_RADIUS - 0.05) continue;
+
+            const area = width * depth;
+            if (radius <= 0.18 ? area > largestCentralArea
+                : largestCentralArea === 0 && radius < closestDistance) {
+                central = candidates.length;
+                closestDistance = radius;
+                if (radius <= 0.18) largestCentralArea = area;
+            }
+            candidates.push({ block, x, z, distanceSquared: Infinity });
+        }
+
+        const openSpaces = new Map();
+        if (central < 0) return openSpaces;
+        const count = Math.max(1, Math.round(candidates.length * OPEN_SPACE_FRACTION));
+        let next = central;
+        for (let i = 0; i < count; i++) {
+            const [selected] = candidates.splice(next, 1);
+            const type = i === 0 ? "centralPark" : i % 2 === 0 ? "park" : "courtyard";
+            openSpaces.set(selected.block, type);
+            let farthest = -1;
+            for (let j = 0; j < candidates.length; j++) {
+                const candidate = candidates[j];
+                const distanceSquared = (candidate.x - selected.x) ** 2 + (candidate.z - selected.z) ** 2;
+                candidate.distanceSquared = Math.min(candidate.distanceSquared, distanceSquared);
+                if (candidate.distanceSquared > farthest) {
+                    next = j;
+                    farthest = candidate.distanceSquared;
+                }
+            }
+        }
+        return openSpaces;
     }
 
     function generate(seed = 512, options = {}) {
@@ -92,7 +140,9 @@ const CITY = (() => {
         divide(-innerX, -innerZ, innerX, -mainRoadHalf);
         divide(-innerX, mainRoadHalf, innerX, innerZ);
 
+        const openSpaces = selectOpenSpaces(blocks, config);
         for (const block of blocks) {
+            const reserved = openSpaces.has(block);
             const w = block.x1 - block.x0, d = block.z1 - block.z0;
             const columns = Math.max(1, Math.round(w / between(8, 12)));
             const rows = Math.max(1, Math.round(d / between(8, 12)));
@@ -123,20 +173,72 @@ const CITY = (() => {
                 const style = landmark ? 2 : Math.floor(random() * 4);
                 const palettes = [[0.67, 0.62, 0.51], [0.46, 0.25, 0.17], [0.62, 0.65, 0.65], [0.24, 0.37, 0.42]];
                 const tint = between(0.86, 1.12);
+                const variation = random();
+                // Keep the seeded lot sequence intact for the surrounding blocks.
+                if (reserved) continue;
                 buildings.push({ x, z, height: levels * BUILDING.FLOOR_HEIGHT,
                     halfWidth: (xs[column + 1] - xs[column] - gap) / 2,
                     halfDepth: (zs[row + 1] - zs[row] - gap) / 2,
-                    style, variation: random(), color: palettes[style].map(v => v * tint) });
+                    style, variation, color: palettes[style].map(v => v * tint) });
             }
         }
 
-        const streets = createStreetLayout(config, origin, buildings, roads);
-        const spatial = createSpatialIndex(config, origin, buildings);
-        return { seed, config, buildings, roads, blocks, streets, ...spatial,
-            maxHeight: buildings.reduce((max, b) => Math.max(max, b.height), 0) + 3 };
+        const plantedSpaces = plantOpenSpaces(openSpaces, seed);
+        const trees = plantedSpaces.flatMap(space => space.trees);
+        const objects = buildings.concat(trees);
+        const streets = createStreetLayout(config, origin, buildings, roads, plantedSpaces);
+        const spatial = createSpatialIndex(config, origin, objects);
+        return { seed, config, buildings, trees, roads, blocks, streets, ...spatial,
+            maxHeight: objects.reduce((max, object) => Math.max(max, object.height), 0) + 3 };
     }
 
-    function createStreetLayout(config, origin, buildings, roads) {
+    function plantOpenSpaces(openSpaces, seed) {
+        let state = (seed ^ 0x9e3779b9) >>> 0;
+        const random = () => {
+            state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+            return state / 4294967296;
+        };
+        return Array.from(openSpaces, ([block, type]) => {
+            const halfWidth = (block.x1 - block.x0) / 2;
+            const halfDepth = (block.z1 - block.z0) / 2;
+            const centerX = (block.x0 + block.x1) / 2;
+            const centerZ = (block.z0 + block.z1) / 2;
+            const inset = Math.min(4, Math.min(halfWidth, halfDepth) * 0.46);
+            const bedRadius = Math.min(1.8, inset * 0.7);
+            const slots = type === "courtyard" ? [[1, 1]]
+                : type === "centralPark" ? [
+                    [0, 0], [0.5, 0], [1, 0], [0, 0.5],
+                    [1, 0.5], [0, 1], [0.5, 1], [1, 1],
+                ]
+                : [[0, 0], [1, 0], [0, 1]];
+            // Limit canopy diameter by the tightest spacing of the three rows.
+            const centralRadius = Math.min(1.55,
+                (Math.min(halfWidth, halfDepth) - PARK_PATH_HALF_WIDTH - 0.8) / 7);
+            const trees = [];
+            for (const sideX of [-1, 1]) for (const sideZ of [-1, 1]) {
+                for (const [slotX, slotZ] of slots) {
+                    const radius = type === "centralPark" ? centralRadius * (0.8 + random() * 0.2)
+                        : type === "park" ? 0.8 + random() * 0.25 : 1.2 + random() * 0.55;
+                    const minimum = PARK_PATH_HALF_WIDTH + radius + 0.4;
+                    const offsetX = type === "courtyard" ? halfWidth - inset
+                        : minimum + (0.94 * slotX + 0.06 * random()) * (halfWidth - radius - 0.4 - minimum);
+                    const offsetZ = type === "courtyard" ? halfDepth - inset
+                        : minimum + (0.94 * slotZ + 0.06 * random()) * (halfDepth - radius - 0.4 - minimum);
+                    const shade = 0.85 + random() * 0.3;
+                    trees.push({
+                        x: centerX + sideX * offsetX,
+                        z: centerZ + sideZ * offsetZ,
+                        height: 3.8 + random() * 1.2,
+                        halfWidth: radius, halfDepth: radius, style: TREE_STYLE, variation: 0,
+                        color: [0.15 * shade, 0.37 * shade, 0.095 * shade],
+                    });
+                }
+            }
+            return { block, type, centerX, centerZ, bedRadius, trees };
+        });
+    }
+
+    function createStreetLayout(config, origin, buildings, roads, openSpaces) {
         const width = config.width / STREET.CELL_SIZE, height = config.depth / STREET.CELL_SIZE;
         const pixels = new Uint8Array(width * height).fill(STREET.MATERIAL.grass);
         const coverage = new Uint8Array(width * height);
@@ -148,6 +250,21 @@ const CITY = (() => {
             const z1 = Math.min(height, Math.ceil((b.z + b.halfDepth + pad - origin[1]) / STREET.CELL_SIZE));
             for (let iz = z0; iz < z1; iz++) for (let ix = x0; ix < x1; ix++) {
                 pixels[iz * width + ix] = STREET.MATERIAL.concrete;
+            }
+        }
+        const cellSize = STREET.CELL_SIZE;
+        for (const { block, type, centerX, centerZ, bedRadius, trees } of openSpaces) {
+            const x0 = Math.ceil((block.x0 - origin[0]) / cellSize - 0.5);
+            const x1 = Math.ceil((block.x1 - origin[0]) / cellSize - 0.5);
+            const z0 = Math.ceil((block.z0 - origin[1]) / cellSize - 0.5);
+            const z1 = Math.ceil((block.z1 - origin[1]) / cellSize - 0.5);
+            for (let iz = z0; iz < z1; iz++) for (let ix = x0; ix < x1; ix++) {
+                const x = origin[0] + (ix + 0.5) * cellSize;
+                const z = origin[1] + (iz + 0.5) * cellSize;
+                const paved = type === "courtyard"
+                    ? !trees.some(tree => (x - tree.x) ** 2 + (z - tree.z) ** 2 < bedRadius ** 2)
+                    : Math.abs(x - centerX) < PARK_PATH_HALF_WIDTH || Math.abs(z - centerZ) < PARK_PATH_HALF_WIDTH;
+                pixels[iz * width + ix] = paved ? STREET.MATERIAL.concrete : STREET.MATERIAL.grass;
             }
         }
         for (const r of roads) {
@@ -173,10 +290,10 @@ const CITY = (() => {
         return { width, height, origin, pixels };
     }
 
-    function createSpatialIndex(config, origin, buildings) {
+    function createSpatialIndex(config, origin, objects) {
         const gridWidth = Math.ceil(config.width / GRID_CELL), gridHeight = Math.ceil(config.depth / GRID_CELL);
         const cells = Array.from({ length: gridWidth * gridHeight }, () => []);
-        buildings.forEach((b, index) => {
+        objects.forEach((b, index) => {
             const minX = Math.floor((b.x - b.halfWidth - origin[0]) / GRID_CELL);
             const maxX = Math.floor((b.x + b.halfWidth - origin[0]) / GRID_CELL);
             const minZ = Math.floor((b.z - b.halfDepth - origin[1]) / GRID_CELL);
@@ -184,10 +301,10 @@ const CITY = (() => {
             for (let z = minZ; z <= maxZ; z++) for (let x = minX; x <= maxX; x++) cells[z * gridWidth + x].push(index + 1);
         });
         const maxCellCount = cells.reduce((max, cell) => Math.max(max, cell.length), 0);
-        if (maxCellCount > CELL_CAPACITY) throw new RangeError("City spatial index capacity exceeded");
-        const indices = new Int32Array(cells.length * CELL_CAPACITY);
-        cells.forEach((cell, i) => indices.set(cell, i * CELL_CAPACITY));
-        return { gridWidth, gridHeight, indices, maxCellCount };
+        const cellCapacity = Math.max(CELL_CAPACITY, maxCellCount);
+        const indices = new Int32Array(cells.length * cellCapacity);
+        cells.forEach((cell, i) => indices.set(cell, i * cellCapacity));
+        return { gridWidth, gridHeight, indices, maxCellCount, cellCapacity };
     }
 
     // Keep each record within a row; shader lookups derive the layout from textureSize.
@@ -211,12 +328,13 @@ const CITY = (() => {
         if (city.streets.width > maxSize || city.streets.height > maxSize) {
             throw new RangeError(`City street texture (${city.streets.width} x ${city.streets.height}) exceeds the GPU limit (${maxSize}); reduce width or depth`);
         }
-        // Keep a valid texture even if an extremely sparse city has no buildings.
-        const data = new Float32Array(Math.max(1, city.buildings.length) * 12);
-        city.buildings.forEach((b, i) => data.set([b.x, BASE_Y, b.z, b.height,
+        const objects = city.buildings.concat(city.trees);
+        // Keep a valid texture even if an extremely sparse city has no objects.
+        const data = new Float32Array(Math.max(1, objects.length) * 12);
+        objects.forEach((b, i) => data.set([b.x, BASE_Y, b.z, b.height,
             b.halfWidth, b.halfDepth, b.style, b.variation, ...b.color, 0], i * 12));
         const buildingTexture = packTexture(data, 3, 4, maxSize, 'building');
-        const indexTexture = packTexture(city.indices, CELL_CAPACITY, 1, maxSize, 'spatial index');
+        const indexTexture = packTexture(city.indices, city.cellCapacity, 1, maxSize, 'spatial index');
         function texture(unit, internal, width, height, format, type, pixels) {
             gl.activeTexture(gl.TEXTURE0 + unit);
             gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
@@ -233,6 +351,7 @@ const CITY = (() => {
         gl.uniform1i(gl.getUniformLocation(program, "cityBuildings"), 3);
         gl.uniform1i(gl.getUniformLocation(program, "cityIndex"), 4);
         gl.uniform2i(gl.getUniformLocation(program, "cityGridSize"), city.gridWidth, city.gridHeight);
+        gl.uniform1i(gl.getUniformLocation(program, "cityCellCapacity"), city.cellCapacity);
         gl.uniform2fv(gl.getUniformLocation(program, "cityOrigin"), city.streets.origin);
         gl.uniform2f(gl.getUniformLocation(program, "citySize"), city.config.width, city.config.depth);
         gl.uniform1f(gl.getUniformLocation(program, "cityMaxHeight"), city.maxHeight);
@@ -242,11 +361,13 @@ const CITY = (() => {
 uniform highp sampler2D cityBuildings;
 uniform highp isampler2D cityIndex;
 uniform ivec2 cityGridSize;
+uniform int cityCellCapacity;
 uniform float cityMaxHeight;
 uniform vec2 cityOrigin;
 uniform vec2 citySize;
 uniform bool uPerformanceMode;
 const float CITY_CELL = ${GRID_CELL}.0;
+const float CITY_TREE_STYLE = ${TREE_STYLE}.0;
 
 ivec2 cityBuildingTexel(int id) {
     int perRow = textureSize(cityBuildings, 0).x / 3;
@@ -254,8 +375,8 @@ ivec2 cityBuildingTexel(int id) {
 }
 
 int cityBuildingId(int cell, int slot) {
-    int perRow = textureSize(cityIndex, 0).x / ${CELL_CAPACITY};
-    ivec2 texel = ivec2((cell % perRow) * ${CELL_CAPACITY} + slot, cell / perRow);
+    int perRow = textureSize(cityIndex, 0).x / cityCellCapacity;
+    ivec2 texel = ivec2((cell % perRow) * cityCellCapacity + slot, cell / perRow);
     return texelFetch(cityIndex, texel, 0).r - 1;
 }
 
@@ -289,7 +410,7 @@ void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float va
         vec2 edge = size.xz - abs(p.xz - center.xz);
         if (min(edge.x, edge.y) < 0.15) color = stone;
     }
-    float reflectivity = window && !uPerformanceMode ? 0.16 : 0.00;
+    float reflectivity = window && !uPerformanceMode ? 0.16 : 0.;
     vec3 emission = vec3(0.0);
     if (window) {
         // Spread switch times evenly over 35 seconds of the four-minute orbit.
@@ -315,6 +436,27 @@ void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float va
     hit = HitData(true, t, p, normal, color, reflectivity, window ? 0.3 : 0.08, false, emission);
 }
 
+bool intersectCityTree(Ray local, float height, float radius, float limit,
+                       out float t, out vec3 normal, out bool foliage) {
+    vec3 canopy = vec3(0.0, height - radius, 0.0);
+    t = limit;
+    float partT;
+    vec3 partNormal;
+    foliage = intersectSphere(local, canopy, radius, partT, partNormal) && partT < t;
+    if (foliage) {
+        t = partT;
+        normal = partNormal;
+    }
+    float halfTrunk = canopy.y * 0.5;
+    if (intersectCylinder(local, vec3(0.0, halfTrunk, 0.0), radius * 0.13, halfTrunk,
+                          partT, partNormal) && partT < t) {
+        t = partT;
+        normal = partNormal;
+        foliage = false;
+    }
+    return t < limit;
+}
+
 void cityBuilding(Ray ray, int id, inout HitData hit) {
     ivec2 texel = cityBuildingTexel(id);
     vec4 b = texelFetch(cityBuildings, texel, 0);
@@ -322,6 +464,14 @@ void cityBuilding(Ray ray, int id, inout HitData hit) {
     vec3 stone = texelFetch(cityBuildings, texel + ivec2(2, 0), 0).rgb;
     Ray local = Ray(ray.origin - b.xyz, ray.direction);
     float t; vec3 n;
+    if (info.z == CITY_TREE_STYLE) {
+        bool foliage;
+        if (intersectCityTree(local, b.w, info.x, hit.t, t, n, foliage)) {
+            vec3 color = foliage ? stone : vec3(0.29, 0.18, 0.10);
+            hit = HitData(true, t, local.origin + local.direction * t, n, color, 0.0, 0.04, false, vec3(0.0));
+        }
+        return;
+    }
     if (!intersectBox(local, vec3(0.0, (b.w + 2.5) * 0.5, 0.0), vec3(info.x, (b.w + 2.5) * 0.5, info.y), t, n)) return;
     if (info.z == 2.0 && b.w > 22.0) {
         cityPart(local, vec3(0.0, b.w * 0.09, 0.0), vec3(info.x, b.w * 0.09, info.y), stone, info.z, info.w, hit);
@@ -365,7 +515,7 @@ void intersectCity(Ray ray, inout HitData hit) {
     }
     for (int step = 0; step < cityGridSize.x + cityGridSize.y; step++) {
         int row = cell.y * cityGridSize.x + cell.x;
-        for (int slot = 0; slot < ${CELL_CAPACITY}; slot++) {
+        for (int slot = 0; slot < cityCellCapacity; slot++) {
             int id = cityBuildingId(row, slot);
             if (id < 0) break;
             cityBuilding(ray, id, hit);
@@ -385,6 +535,10 @@ bool cityBuildingShadow(Ray ray, int id, float maxDist) {
     vec4 info = texelFetch(cityBuildings, texel + ivec2(1, 0), 0);
     Ray local = Ray(ray.origin - b.xyz, ray.direction);
     float t; vec3 n;
+    if (info.z == CITY_TREE_STYLE) {
+        bool foliage;
+        return intersectCityTree(local, b.w, info.x, maxDist, t, n, foliage);
+    }
     if (!intersectBox(local, vec3(0.0, (b.w + 2.5) * 0.5, 0.0), vec3(info.x, (b.w + 2.5) * 0.5, info.y), t, n)) return false;
     if (info.z == 2.0 && b.w > 22.0) {
         if (intersectBox(local, vec3(0.0, b.w * 0.09, 0.0), vec3(info.x, b.w * 0.09, info.y), t, n) && t < maxDist) return true;
@@ -430,7 +584,7 @@ bool intersectCityShadow(Ray ray, float maxDist) {
     }
     for (int step = 0; step < cityGridSize.x + cityGridSize.y; step++) {
         int row = cell.y * cityGridSize.x + cell.x;
-        for (int slot = 0; slot < ${CELL_CAPACITY}; slot++) {
+        for (int slot = 0; slot < cityCellCapacity; slot++) {
             int id = cityBuildingId(row, slot);
             if (id < 0) break;
             if (cityBuildingShadow(ray, id, maxDist)) return true;

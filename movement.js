@@ -1,8 +1,13 @@
 const FlightMovement = (() => {
-  const maxSpeed = 80;
-  const maxRollRate = 2;
-  const rollAcceleration = 4;
+  const maxSpeed = 80.0;
+  const maxRollRate = 2.0;
+  const maxPitchRate = 1.0;
+  const rollAcceleration = 3.0;
   const cameraResponseTime = 0.1;
+  const pitchAcceleration = 3.0;
+  const rudderRate = 0.3;
+  const levelingRate = 0.6;
+  const maxLevelingSpeed = 0.8;
 
   function writeRotationMatrix(matrix, [x, y, z, w]) {
     // WebGL reads the matrix by columns. The third column is local +Z.
@@ -22,6 +27,13 @@ const FlightMovement = (() => {
     };
   }
 
+  // Rate of change in direction of input or return to neutral state if no input
+  function stepRate(rate, input, acceleration, maxRate, dt) {
+    return input
+      ? integrateRate(rate, input * acceleration, dt, -maxRate, maxRate)
+      : integrateRate(rate, -Math.sign(rate) * acceleration, dt, Math.min(0, rate), Math.max(0, rate));
+  }
+
   function create(initialPosition) {
     const position = new Float32Array(initialPosition);
     const rotationMatrix = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
@@ -30,6 +42,7 @@ const FlightMovement = (() => {
     const cameraRotationMatrix = rotationMatrix.slice();
     let speed = 0;
     let rollRate = 0;
+    let pitchRate = 0;
 
     function rotateLocal(axisX, axisY, axisZ, angle) {
       const [x, y, z, w] = orientation;
@@ -68,20 +81,33 @@ const FlightMovement = (() => {
     }
 
     // Angles are radians and acceleration is in world units per second squared.
-    function update(dt, { acceleration = 0, pitch = 0, yaw = 0, rollInput = 0 } = {}) {
-      const rollStep = rollInput
-        ? integrateRate(rollRate, rollInput * rollAcceleration, dt, -maxRollRate, maxRollRate)
-        : integrateRate(rollRate, -Math.sign(rollRate) * rollAcceleration, dt,
-          Math.min(0, rollRate), Math.max(0, rollRate));
+    function update(dt, { acceleration = 0, pitchInput = 0, rollInput = 0 } = {}) {
+      const pitchStep = stepRate(pitchRate, pitchInput, pitchAcceleration, maxPitchRate, dt);
+      const rollStep = stepRate(rollRate, rollInput, rollAcceleration, maxRollRate, dt);
+      pitchRate = pitchStep.rate;
       rollRate = rollStep.rate;
-      const roll = rollStep.displacement;
-      if (yaw) rotateLocal(0, 1, 0, yaw);
-      if (pitch) rotateLocal(1, 0, 0, pitch);
-      if (roll) rotateLocal(0, 0, -1, roll);
-      if (pitch || yaw || roll) {
-        normalize(orientation);
-        writeRotationMatrix(rotationMatrix, orientation);
+
+      // leveling values when there is no input for the plane
+      let levelPitch = 0;
+      let levelRoll = 0;
+      const noseAngle = Math.asin(Math.max(-1, Math.min(1, -rotationMatrix[7]))); // positive = nose up
+
+      // level plane pitch when no input
+      if (!pitchInput) {
+        levelPitch = Math.max(-maxLevelingSpeed, Math.min(maxLevelingSpeed, -noseAngle * levelingRate)) * dt;
       }
+      // level plane roll when no input && check to determine if plane is faced directly up or down
+      if (!rollInput && Math.abs(rotationMatrix[7]) < 0.95) {
+        const bankAngle = Math.atan2(-rotationMatrix[1], rotationMatrix[4]);
+        levelRoll = Math.max(-maxLevelingSpeed, Math.min(maxLevelingSpeed, -bankAngle * levelingRate)) * dt;
+      }
+
+      rotateLocal(1, 0, 0, pitchStep.displacement + levelPitch);  // pitch
+      rotateLocal(0, 0, -1, rollStep.displacement + levelRoll);   // roll
+      rotateLocal(0, 1, 0, -rollInput * rudderRate * dt);         // yaw
+
+      normalize(orientation);
+      writeRotationMatrix(rotationMatrix, orientation);
       updateCameraRotation(dt);
 
       const speedStep = integrateRate(speed, acceleration, dt, 0, maxSpeed);
@@ -166,52 +192,36 @@ const FlightMovement = (() => {
     const keys = new Set();
     const chasePitch = 0.22;
     const camera = { firstPerson: false, pitch: chasePitch, yaw: 0, distance: 11 };
-    let pitch = 0;
-    let yaw = 0;
-    const flightKeys = ["KeyW", "KeyS", "KeyA", "KeyD"];
+    const flightKeys = ["KeyW", "KeyS", "KeyA", "KeyD", "ArrowUp", "ArrowDown"];
 
     window.addEventListener("keydown", event => {
-      if (flightKeys.includes(event.code)) keys.add(event.code);
+      if (flightKeys.includes(event.code)) {
+        event.preventDefault(); // disable scroll
+        keys.add(event.code);
+      }
       if (event.repeat || (event.code !== "KeyC" && event.code !== "KeyV")) return;
       camera.firstPerson = event.code === "KeyC" && !camera.firstPerson;
       camera.pitch = camera.firstPerson ? 0 : chasePitch;
       camera.yaw = 0;
     });
     window.addEventListener("keyup", event => keys.delete(event.code));
-    window.addEventListener("blur", () => {
-      keys.clear();
-      pitch = yaw = 0;
-    });
-    canvas.addEventListener("contextmenu", event => event.preventDefault());
-    canvas.addEventListener("pointerdown", event => {
-      if (event.pointerType === "mouse" && (event.buttons & 3)) {
-        canvas.setPointerCapture(event.pointerId);
-      }
-    });
-    canvas.addEventListener("pointermove", event => {
-      if (!canvas.hasPointerCapture(event.pointerId)) return;
-      if (event.buttons & 2) {
-        camera.yaw -= event.movementX * 0.01;
-        camera.pitch = Math.min(1.55, Math.max(-1.55, camera.pitch + event.movementY * 0.01));
-      } else if (event.buttons & 1) {
-        pitch -= event.movementY * 0.005;
-        yaw -= event.movementX * 0.005;
-      }
+    window.addEventListener("blur", () => keys.clear());
+
+    // Mouse movement only affects camera
+    window.addEventListener("mousemove", event => {
+      camera.yaw -= event.movementX * 0.01;
+      camera.pitch = Math.min(1.55, Math.max(-1.55, camera.pitch + event.movementY * 0.01));
     });
 
     function readFlightInput() {
-      const accelerating = keys.has("KeyW");
-      const braking = keys.has("KeyS");
-      const input = {
-        acceleration: accelerating || braking
-          ? 20 * (Number(accelerating) - Number(braking))
-          : -2,
+      const throttleUp = keys.has("ArrowUp");
+      const throttleDown = keys.has("ArrowDown");
+      return {
+        acceleration: throttleUp || throttleDown
+          ? 20 * (Number(throttleUp) - Number(throttleDown)) : -2,
+        pitchInput: Number(keys.has("KeyS")) - Number(keys.has("KeyW")),
         rollInput: Number(keys.has("KeyD")) - Number(keys.has("KeyA")),
-        pitch,
-        yaw,
       };
-      pitch = yaw = 0;
-      return input;
     }
 
     return { camera, readFlightInput };

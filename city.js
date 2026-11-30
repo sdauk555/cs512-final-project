@@ -368,6 +368,36 @@ uniform vec2 citySize;
 uniform bool uPerformanceMode;
 const float CITY_CELL = ${GRID_CELL}.0;
 const float CITY_TREE_STYLE = ${TREE_STYLE}.0;
+uniform highp sampler2D concreteTex;
+uniform highp sampler2D concreteBump;
+uniform highp sampler2D brickTex;
+uniform highp sampler2D brickBump;
+
+float wallTex(highp sampler2D tex, vec3 p, vec3 n, float t, float tile, float seed) {
+    vec2 uv = abs(n.z) > 0.5 ? p.xy : p.zy;
+    uv = uv / tile + vec2(seed * 7.0, 0.0);
+    float size = float(textureSize(tex, 0).x);
+    float lod = clamp(log2(max(t, 0.001) * 0.0012 * size / tile), 0.0, 10.0);
+    vec3 c = textureLod(tex, uv, lod).rgb;
+    vec3 avg = textureLod(tex, vec2(0.5), log2(size)).rgb;
+    const vec3 W = vec3(0.299, 0.587, 0.114);
+    return clamp(dot(c, W) / max(dot(avg, W), 0.001), 0.4, 1.8);
+}
+
+vec3 wallBump(highp sampler2D tex, vec3 p, vec3 n, float t, float tile, float seed, float depth) {
+    vec2 uv = abs(n.z) > 0.5 ? p.xy : p.zy;
+    uv = uv / tile + vec2(seed * 7.0, 0.0);
+    vec3 tangent = abs(n.z) > 0.5 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
+    vec3 bitangent = vec3(0.0, 1.0, 0.0);
+    float size = float(textureSize(tex, 0).x);
+    float lod = clamp(log2(max(t, 0.001) * 0.0012 * size / tile), 0.0, 10.0);
+    float e = exp2(lod) / size;
+    float du = textureLod(tex, uv + vec2(e, 0.0), lod).r - textureLod(tex, uv - vec2(e, 0.0), lod).r;
+    float dv = textureLod(tex, uv + vec2(0.0, e), lod).r - textureLod(tex, uv - vec2(0.0, e), lod).r;
+    vec2 slope = vec2(du, dv) / (2.0 * e * tile);
+    float fade = 1.0 - smoothstep(80.0, 250.0, t);
+    return normalize(n - depth * fade * (slope.x * tangent + slope.y * bitangent));
+}
 
 ivec2 cityBuildingTexel(int id) {
     int perRow = textureSize(cityBuildings, 0).x / 3;
@@ -401,9 +431,15 @@ void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float va
             pane = fract(sin(dot(paneId, vec2(12.9898, 78.233)) + variation * 51.0) * 43758.5453);
             color = mix(vec3(0.16, 0.25, 0.31), vec3(0.40, 0.53, 0.59), pane * 0.65 + variation * 0.35);
         } else if (style == 1.0) {
-            vec2 brick = vec2(p.y / 0.18, across / 0.42 + step(0.5, fract(p.y / 0.36)) * 0.5);
-            if (fract(brick.x) < 0.08 || fract(brick.y) < 0.05) color *= 0.77;
+            //vec2 brick = vec2(p.y / 0.18, across / 0.42 + step(0.5, fract(p.y / 0.36)) * 0.5);
+            //if (fract(brick.x) < 0.08 || fract(brick.y) < 0.05) color *= 0.77;
+            color *= wallTex(brickTex, p, normal, t, 3.0, variation);
+            normal = wallBump(brickBump, p, normal, t, 3.0, variation, 0.5);
+        } else if (style != 3.0) {
+            color *= wallTex(concreteTex, p, normal, t, 1.0, variation);
+            normal = wallBump(concreteBump, p, normal, t, 1.0, variation, 0.05);
         }
+
         if (center.y + size.y - p.y < 0.16) { color = stone * 1.15; window = false; }
     } else {
         color = stone * 0.57;

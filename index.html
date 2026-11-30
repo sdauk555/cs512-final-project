@@ -171,8 +171,19 @@
     // Start above the tallest rooftop, with the camera orbit following the aircraft.
     const aircraft = FlightMovement.create([0, city.maxHeight + 12, 0]);
     CITY.upload(gl, prog, city);
-    loadTexture(gl, 'planeMetal/planeMetal_Color.png', 0);
-    loadTexture(gl, 'planeMetal/planeMetal_Displacement.png', 1);
+
+    loadTexture(gl, 'textures/concrete_Color.png', 5);
+    loadTexture(gl, 'textures/concrete_Displacement.png', 6);
+    gl.uniform1i(gl.getUniformLocation(prog, 'concreteTex'), 5);
+    gl.uniform1i(gl.getUniformLocation(prog, 'concreteBump'), 6);
+
+    loadTexture(gl, 'textures/brick_Color.png', 7);
+    loadTexture(gl, 'textures/brick_Displacement.png', 8);
+    gl.uniform1i(gl.getUniformLocation(prog, 'brickTex'), 7);
+    gl.uniform1i(gl.getUniformLocation(prog, 'brickBump'), 8);
+
+    loadTexture(gl, 'textures/planeMetal_Color.png', 0);
+    loadTexture(gl, 'textures/planeMetal_Displacement.png', 1);
     gl.uniform1i(gl.getUniformLocation(prog, 'planeTex'), 0);
     gl.uniform1i(gl.getUniformLocation(prog, 'planeBump'), 1);
 

@@ -438,6 +438,8 @@ void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float va
         } else if (style != 3.0) {
             color *= wallTex(concreteTex, p, normal, t, 1.0, variation);
             normal = wallBump(concreteBump, p, normal, t, 1.0, variation, 0.05);
+        } else {
+            color = stone * 0.4;    
         }
 
         if (center.y + size.y - p.y < 0.16) { color = stone * 1.15; window = false; }
@@ -446,7 +448,8 @@ void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float va
         vec2 edge = size.xz - abs(p.xz - center.xz);
         if (min(edge.x, edge.y) < 0.15) color = stone;
     }
-    float reflectivity = window && !uPerformanceMode ? 0.16 : 0.;
+    //float reflectivity = window && !uPerformanceMode ? 0.16 : 0.;
+    float reflectivity = window && !uPerformanceMode ? (style == 3.0 ? 0.5 : 0.16) : 0.;
     vec3 emission = vec3(0.0);
     if (window) {
         // Spread switch times evenly over 35 seconds of the four-minute orbit.

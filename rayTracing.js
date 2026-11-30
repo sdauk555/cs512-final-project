@@ -2,7 +2,7 @@ const rayTracer = `#version 300 es
     precision highp float;
     precision highp int;
     uniform vec3 uSunDirection;
-    const int MAX_BOUNCES = 2;
+    const int MAX_BOUNCES = 8;
     const float GLASS_IOR = 1.5;
     const float SCHLICK_THRESHOLD = 0.01;
     const float SHININESS = 64.0;

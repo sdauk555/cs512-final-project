@@ -374,6 +374,7 @@ uniform highp sampler2D brickTex;
 uniform highp sampler2D brickBump;
 
 float wallTex(highp sampler2D tex, vec3 p, vec3 n, float t, float tile, float seed) {
+    if (t >= 450.0) return 1.0;
     vec2 uv = abs(n.z) > 0.5 ? p.xy : p.zy;
     uv = uv / tile + vec2(seed * 7.0, 0.0);
     float size = float(textureSize(tex, 0).x);
@@ -385,6 +386,7 @@ float wallTex(highp sampler2D tex, vec3 p, vec3 n, float t, float tile, float se
 }
 
 vec3 wallBump(highp sampler2D tex, vec3 p, vec3 n, float t, float tile, float seed, float depth) {
+    if (t >= 250.0) return n;
     vec2 uv = abs(n.z) > 0.5 ? p.xy : p.zy;
     uv = uv / tile + vec2(seed * 7.0, 0.0);
     vec3 tangent = abs(n.z) > 0.5 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
@@ -402,12 +404,6 @@ vec3 wallBump(highp sampler2D tex, vec3 p, vec3 n, float t, float tile, float se
 ivec2 cityBuildingTexel(int id) {
     int perRow = textureSize(cityBuildings, 0).x / 3;
     return ivec2((id % perRow) * 3, id / perRow);
-}
-
-int cityBuildingId(int cell, int slot) {
-    int perRow = textureSize(cityIndex, 0).x / cityCellCapacity;
-    ivec2 texel = ivec2((cell % perRow) * cityCellCapacity + slot, cell / perRow);
-    return texelFetch(cityIndex, texel, 0).r - 1;
 }
 
 void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float variation,
@@ -552,10 +548,13 @@ void intersectCity(Ray ray, inout HitData hit) {
         next[axis] = (boundary - ray.origin.xz[axis]) / ray.direction.xz[axis];
         delta[axis] = CITY_CELL / abs(ray.direction.xz[axis]);
     }
-    for (int step = 0; step < cityGridSize.x + cityGridSize.y; step++) {
+    int indexPerRow = textureSize(cityIndex, 0).x / cityCellCapacity;
+    int maxSteps = min(cityGridSize.x + cityGridSize.y, 100);
+    for (int step = 0; step < maxSteps; step++) {
         int row = cell.y * cityGridSize.x + cell.x;
+        ivec2 cellTexel = ivec2((row % indexPerRow) * cityCellCapacity, row / indexPerRow);
         for (int slot = 0; slot < cityCellCapacity; slot++) {
-            int id = cityBuildingId(row, slot);
+            int id = texelFetch(cityIndex, cellTexel + ivec2(slot, 0), 0).r - 1;
             if (id < 0) break;
             cityBuilding(ray, id, hit);
         }
@@ -621,10 +620,13 @@ bool intersectCityShadow(Ray ray, float maxDist) {
         next[axis] = (boundary - ray.origin.xz[axis]) / ray.direction.xz[axis];
         delta[axis] = CITY_CELL / abs(ray.direction.xz[axis]);
     }
-    for (int step = 0; step < cityGridSize.x + cityGridSize.y; step++) {
+    int indexPerRow = textureSize(cityIndex, 0).x / cityCellCapacity;
+    int maxSteps = min(cityGridSize.x + cityGridSize.y, 64);
+    for (int step = 0; step < maxSteps; step++) {
         int row = cell.y * cityGridSize.x + cell.x;
+        ivec2 cellTexel = ivec2((row % indexPerRow) * cityCellCapacity, row / indexPerRow);
         for (int slot = 0; slot < cityCellCapacity; slot++) {
-            int id = cityBuildingId(row, slot);
+            int id = texelFetch(cityIndex, cellTexel + ivec2(slot, 0), 0).r - 1;
             if (id < 0) break;
             if (cityBuildingShadow(ray, id, maxDist)) return true;
         }

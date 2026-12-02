@@ -85,7 +85,7 @@
     qualityMenu.remove();
 
     const canvas = document.getElementById("c");
-    const gl = canvas.getContext("webgl2");
+    const gl = canvas.getContext("webgl2", { powerPreference: "high-performance" });
     const trailCanvas = document.getElementById("wing-trails");
     const focalLength = 2.4142;
     const wingTrails = FlightMovement.createWingTrails(trailCanvas.getContext("2d"), focalLength);

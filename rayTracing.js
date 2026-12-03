@@ -2,11 +2,7 @@ const rayTracer = `#version 300 es
     precision highp float;
     precision highp int;
     uniform vec3 uSunDirection;
-#ifdef PERFORMANCE_MODE
-    const int MAX_BOUNCES = 8;
-#else
     const int MAX_BOUNCES = 4;
-#endif
     const float GLASS_IOR = 1.5;
     const float SCHLICK_THRESHOLD = 0.01;
     const float SHININESS = 64.0;
@@ -248,9 +244,6 @@ const rayTracer = `#version 300 es
         int pendingDepths[MAX_BOUNCES];
         int pending = 0;
         int depth = 0;
-#ifndef PERFORMANCE_MODE
-        int primaryDepth = uFirstPerson ? 2 : 1;
-#endif
         float firstHitDist = -1.0;
         float daylight = daylightAmount();
         bool sunAboveHorizon = uSunDirection.y >= 0.0;
@@ -259,11 +252,7 @@ const rayTracer = `#version 300 es
         float lightStrength = smoothstep(0.0, 0.32, lightDirection.y)
             * (sunAboveHorizon ? 0.85 : 0.14);
 
-#ifdef PERFORMANCE_MODE
-        for (int step = 0; step < 16; step++) {
-#else
         for (int step = 0; step < 8; step++) {
-#endif
             if (depth >= MAX_BOUNCES || max(attenuation.r, max(attenuation.g, attenuation.b)) < 0.01) {
                 if (pending == 0) break;
                 pending--;
@@ -325,7 +314,6 @@ const rayTracer = `#version 300 es
 
             vec3 shading = hit.color * mix(0.075, 0.22, daylight);
             float diffuse = dot(hit.normal, lightDirection);
-#ifdef PERFORMANCE_MODE
             if (diffuse > 0.0 && lightStrength > 0.0) {
                 Ray shadow = Ray(hit.point + hit.normal * 0.001, lightDirection);
                 if (!isShadowed(shadow, 1e20)) {
@@ -343,31 +331,6 @@ const rayTracer = `#version 300 es
 
             attenuation *= hit.reflectivity * hit.color;
             ray = Ray(hit.point + hit.normal * 0.001, reflect(ray.direction, hit.normal));
-#else
-            if (diffuse > 0.0 && lightStrength > 0.0) {
-                bool shadowed = false;
-                if (depth <= primaryDepth && hit.t < 550.0) {
-                    Ray shadow = Ray(hit.point + hit.normal * 0.001, lightDirection);
-                    shadowed = isShadowed(shadow, 1e20);
-                }
-                if (!shadowed) {
-                    vec3 reflectedLight = reflect(-lightDirection, hit.normal);
-                    float specular = pow(max(dot(reflectedLight, -ray.direction), 0.0), SHININESS);
-                    shading += lightColor * lightStrength
-                        * (hit.color * diffuse + hit.specular * specular);
-                }
-            }
-            bool canReflect = hit.reflectivity > 0.0 && depth <= primaryDepth && hit.t < 350.0;
-            float refl = canReflect ? hit.reflectivity : 0.0;
-            color += attenuation * (shading * (1.0 - refl) + hit.emission);
-            if (!canReflect) {
-                depth = MAX_BOUNCES;
-                continue;
-            }
-
-            attenuation *= refl * hit.color;
-            ray = Ray(hit.point + hit.normal * 0.001, reflect(ray.direction, hit.normal));
-#endif
         }
 
         if (firstHitDist > 0.0) {

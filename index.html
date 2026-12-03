@@ -73,19 +73,9 @@
   <script src="rayTracing.js"></script>
   <script src="movement.js"></script>
   <script type="module">
-    const qualityMenu = document.getElementById("quality-menu");
-    const { renderScale, performanceMode } = await new Promise(resolve => {
-      for (const button of qualityMenu.querySelectorAll("button")) {
-        button.addEventListener("click", () => resolve({
-          renderScale: Number(button.dataset.scale),
-          performanceMode: button.hasAttribute("data-performance"),
-        }));
-      }
-    });
-    qualityMenu.remove();
-
     const canvas = document.getElementById("c");
     const gl = canvas.getContext("webgl2", { powerPreference: "high-performance" });
+    const parallelCompile = gl.getExtension("KHR_parallel_shader_compile");
     const trailCanvas = document.getElementById("wing-trails");
     const focalLength = 2.4142;
     const wingTrails = FlightMovement.createWingTrails(trailCanvas.getContext("2d"), focalLength);
@@ -122,8 +112,7 @@
       gl_Position = vec4(aPosition, 0.0, 1.0);
     }`;
 
-    const shaderHeader = performanceMode ? "#version 300 es\n#define PERFORMANCE_MODE\n" : "#version 300 es\n";
-    const fsSource = rayTracer.replace(/#version 300 es\r?\n/, shaderHeader) + `
+    const fsSource = rayTracer + `
     in vec2 vPos;
     uniform float uAspect;
     uniform vec2 uCameraOrbit;
@@ -147,25 +136,55 @@
         vec3 dir = camera * normalize(vec3(vPos.x * uAspect, vPos.y, -f));
         Ray ray = Ray(origin, dir);
         fragColor = vec4(trace(ray) + planeExhaustGlow(ray), 1.0);
-    }`;    
+    }`;
 
     const prog = gl.createProgram();
     for (const [type, src] of [[gl.VERTEX_SHADER, vsSource], [gl.FRAGMENT_SHADER, fsSource]]) {
       const s = gl.createShader(type);
       gl.shaderSource(s, src);
       gl.compileShader(s);
-
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-        console.error(gl.getShaderInfoLog(s));
-      }
-
       gl.attachShader(prog, s);
     }
-
     gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      throw new Error(gl.getProgramInfoLog(prog));
+
+    async function waitForProgram(prog) {
+      if (parallelCompile) {
+        while (!gl.getProgramParameter(prog, parallelCompile.COMPLETION_STATUS_KHR)) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+        }
+      }
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        for (const s of gl.getAttachedShaders(prog)) {
+          const log = gl.getShaderInfoLog(s);
+          if (log) console.error(log);
+        }
+        throw new Error(gl.getProgramInfoLog(prog));
+      }
     }
+
+    let programReady = false;
+    const programPromise = waitForProgram(prog).then(() => {
+      programReady = true;
+    });
+
+    const qualityMenu = document.getElementById("quality-menu");
+    const { renderScale, performanceMode } = await new Promise(resolve => {
+      const buttons = qualityMenu.querySelectorAll("button");
+      for (const button of buttons) {
+        button.addEventListener("click", () => {
+          for (const b of buttons) b.disabled = true;
+          resolve({
+            renderScale: Number(button.dataset.scale),
+            performanceMode: button.hasAttribute("data-performance"),
+          });
+        });
+      }
+    });
+    if (!programReady) {
+      document.getElementById("quality-title").textContent = "Loading...";
+    }
+    await programPromise;
+    qualityMenu.remove();
     gl.useProgram(prog);
     gl.uniform1i(gl.getUniformLocation(prog, "uPerformanceMode"), Number(performanceMode));
     const city = CITY.generate(512);

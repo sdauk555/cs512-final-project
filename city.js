@@ -374,7 +374,6 @@ uniform highp sampler2D brickTex;
 uniform highp sampler2D brickBump;
 
 float wallTex(highp sampler2D tex, vec3 p, vec3 n, float t, float tile, float seed) {
-    if (t >= 450.0) return 1.0;
     vec2 uv = abs(n.z) > 0.5 ? p.xy : p.zy;
     uv = uv / tile + vec2(seed * 7.0, 0.0);
     float size = float(textureSize(tex, 0).x);
@@ -406,11 +405,41 @@ ivec2 cityBuildingTexel(int id) {
     return ivec2((id % perRow) * 3, id / perRow);
 }
 
-void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float variation,
-              inout HitData hit) {
+int cityBuildingId(int cell, int slot) {
+    int perRow = textureSize(cityIndex, 0).x / cityCellCapacity;
+    ivec2 texel = ivec2((cell % perRow) * cityCellCapacity + slot, cell / perRow);
+    return texelFetch(cityIndex, texel, 0).r - 1;
+}
+
+struct CityHit {
+    bool isBuilding;
+    vec3 origin;
+    vec3 center;
+    vec3 size;
+    vec3 stone;
+    float style;
+    float variation;
+};
+
+void cityBox(Ray local, vec3 origin, vec3 center, vec3 size, vec3 stone, float style, float variation,
+             inout HitData hit, inout CityHit ch) {
     float t; vec3 normal;
-    if (!intersectBox(ray, center, size, t, normal) || t >= hit.t) return;
-    vec3 p = ray.origin + ray.direction * t;
+    if (!intersectBox(local, center, size, t, normal) || t >= hit.t) return;
+    hit.hit = true;
+    hit.t = t;
+    hit.normal = normal;
+    ch = CityHit(true, origin, center, size, stone, style, variation);
+}
+
+void shadeCityBuilding(Ray ray, CityHit ch, inout HitData hit) {
+    float t = hit.t;
+    vec3 normal = hit.normal;
+    vec3 center = ch.center;
+    vec3 size = ch.size;
+    vec3 stone = ch.stone;
+    float style = ch.style;
+    float variation = ch.variation;
+    vec3 p = ray.origin - ch.origin + ray.direction * t;
     vec3 color = stone;
     bool window = false;
     float pane = 0.0;
@@ -427,15 +456,13 @@ void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float va
             pane = fract(sin(dot(paneId, vec2(12.9898, 78.233)) + variation * 51.0) * 43758.5453);
             color = mix(vec3(0.16, 0.25, 0.31), vec3(0.40, 0.53, 0.59), pane * 0.65 + variation * 0.35);
         } else if (style == 1.0) {
-            //vec2 brick = vec2(p.y / 0.18, across / 0.42 + step(0.5, fract(p.y / 0.36)) * 0.5);
-            //if (fract(brick.x) < 0.08 || fract(brick.y) < 0.05) color *= 0.77;
             color *= wallTex(brickTex, p, normal, t, 3.0, variation);
             normal = wallBump(brickBump, p, normal, t, 3.0, variation, 0.5);
         } else if (style != 3.0) {
             color *= wallTex(concreteTex, p, normal, t, 1.0, variation);
             normal = wallBump(concreteBump, p, normal, t, 1.0, variation, 0.05);
         } else {
-            color = stone * 0.4;    
+            color = stone * 0.4;
         }
 
         if (center.y + size.y - p.y < 0.16) { color = stone * 1.15; window = false; }
@@ -444,7 +471,6 @@ void cityPart(Ray ray, vec3 center, vec3 size, vec3 stone, float style, float va
         vec2 edge = size.xz - abs(p.xz - center.xz);
         if (min(edge.x, edge.y) < 0.15) color = stone;
     }
-    //float reflectivity = window && !uPerformanceMode ? 0.16 : 0.;
     float reflectivity = window && !uPerformanceMode ? (style == 3.0 ? 0.5 : 0.16) : 0.;
     vec3 emission = vec3(0.0);
     if (window) {
@@ -492,7 +518,7 @@ bool intersectCityTree(Ray local, float height, float radius, float limit,
     return t < limit;
 }
 
-void cityBuilding(Ray ray, int id, inout HitData hit) {
+void cityBuilding(Ray ray, int id, inout HitData hit, inout CityHit ch) {
     ivec2 texel = cityBuildingTexel(id);
     vec4 b = texelFetch(cityBuildings, texel, 0);
     vec4 info = texelFetch(cityBuildings, texel + ivec2(1, 0), 0);
@@ -504,23 +530,24 @@ void cityBuilding(Ray ray, int id, inout HitData hit) {
         if (intersectCityTree(local, b.w, info.x, hit.t, t, n, foliage)) {
             vec3 color = foliage ? stone : vec3(0.29, 0.18, 0.10);
             hit = HitData(true, t, local.origin + local.direction * t, n, color, 0.0, 0.04, false, vec3(0.0));
+            ch.isBuilding = false;
         }
         return;
     }
     if (!intersectBox(local, vec3(0.0, (b.w + 2.5) * 0.5, 0.0), vec3(info.x, (b.w + 2.5) * 0.5, info.y), t, n)) return;
     if (info.z == 2.0 && b.w > 22.0) {
-        cityPart(local, vec3(0.0, b.w * 0.09, 0.0), vec3(info.x, b.w * 0.09, info.y), stone, info.z, info.w, hit);
-        cityPart(local, vec3(0.0, b.w * 0.43, 0.0), vec3(info.x * 0.82, b.w * 0.25, info.y * 0.82), stone, info.z, info.w, hit);
-        cityPart(local, vec3(0.0, b.w * 0.77, 0.0), vec3(info.x * 0.64, b.w * 0.09, info.y * 0.64), stone, info.z, info.w, hit);
-        cityPart(local, vec3(0.0, b.w * 0.93, 0.0), vec3(info.x * 0.43, b.w * 0.07, info.y * 0.43), stone, info.z, info.w, hit);
-        cityPart(local, vec3(0.0, b.w + 1.2, 0.0), vec3(0.10, 1.2, 0.10), vec3(0.43), 0.0, info.w, hit);
+        cityBox(local, b.xyz, vec3(0.0, b.w * 0.09, 0.0), vec3(info.x, b.w * 0.09, info.y), stone, info.z, info.w, hit, ch);
+        cityBox(local, b.xyz, vec3(0.0, b.w * 0.43, 0.0), vec3(info.x * 0.82, b.w * 0.25, info.y * 0.82), stone, info.z, info.w, hit, ch);
+        cityBox(local, b.xyz, vec3(0.0, b.w * 0.77, 0.0), vec3(info.x * 0.64, b.w * 0.09, info.y * 0.64), stone, info.z, info.w, hit, ch);
+        cityBox(local, b.xyz, vec3(0.0, b.w * 0.93, 0.0), vec3(info.x * 0.43, b.w * 0.07, info.y * 0.43), stone, info.z, info.w, hit, ch);
+        cityBox(local, b.xyz, vec3(0.0, b.w + 1.2, 0.0), vec3(0.10, 1.2, 0.10), vec3(0.43), 0.0, info.w, hit, ch);
     } else {
         float setback = info.z == 0.0 && b.w > 16.0 ? 0.78 : 1.0;
         float podium = setback < 1.0 ? 0.22 : 1.0;
-        cityPart(local, vec3(0.0, b.w * podium * 0.5, 0.0), vec3(info.x, b.w * podium * 0.5, info.y), stone, info.z, info.w, hit);
-        if (setback < 1.0) cityPart(local, vec3(0.0, b.w * (1.0 + podium) * 0.5, 0.0), vec3(info.x * setback, b.w * (1.0 - podium) * 0.5, info.y * setback), stone, info.z, info.w, hit);
+        cityBox(local, b.xyz, vec3(0.0, b.w * podium * 0.5, 0.0), vec3(info.x, b.w * podium * 0.5, info.y), stone, info.z, info.w, hit, ch);
+        if (setback < 1.0) cityBox(local, b.xyz, vec3(0.0, b.w * (1.0 + podium) * 0.5, 0.0), vec3(info.x * setback, b.w * (1.0 - podium) * 0.5, info.y * setback), stone, info.z, info.w, hit, ch);
         // Small roof houses break up flat silhouettes without per-story geometry.
-        cityPart(local, vec3(info.x * 0.25, b.w + 0.55, 0.0), vec3(info.x * 0.24, 0.55, info.y * 0.28), stone * 0.75, 0.0, info.w, hit);
+        cityBox(local, b.xyz, vec3(info.x * 0.25, b.w + 0.55, 0.0), vec3(info.x * 0.24, 0.55, info.y * 0.28), stone * 0.75, 0.0, info.w, hit, ch);
     }
 }
 
@@ -548,21 +575,22 @@ void intersectCity(Ray ray, inout HitData hit) {
         next[axis] = (boundary - ray.origin.xz[axis]) / ray.direction.xz[axis];
         delta[axis] = CITY_CELL / abs(ray.direction.xz[axis]);
     }
-    int indexPerRow = textureSize(cityIndex, 0).x / cityCellCapacity;
-    int maxSteps = min(cityGridSize.x + cityGridSize.y, 100);
-    for (int step = 0; step < maxSteps; step++) {
+    CityHit ch = CityHit(false, vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), 0.0, 0.0);
+    for (int step = 0; step < cityGridSize.x + cityGridSize.y; step++) {
         int row = cell.y * cityGridSize.x + cell.x;
-        ivec2 cellTexel = ivec2((row % indexPerRow) * cityCellCapacity, row / indexPerRow);
         for (int slot = 0; slot < cityCellCapacity; slot++) {
-            int id = texelFetch(cityIndex, cellTexel + ivec2(slot, 0), 0).r - 1;
+            int id = cityBuildingId(row, slot);
             if (id < 0) break;
-            cityBuilding(ray, id, hit);
+            cityBuilding(ray, id, hit, ch);
         }
         float exitCell = min(next.x, next.y);
         if (hit.t <= exitCell || exitCell >= leave) break;
         if (next.x == exitCell) { cell.x += stepTo.x; next.x += delta.x; }
         if (next.y == exitCell) { cell.y += stepTo.y; next.y += delta.y; }
         if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, cityGridSize))) break;
+    }
+    if (ch.isBuilding) {
+        shadeCityBuilding(ray, ch, hit);
     }
     if (hit.hit) hit.point = ray.origin + ray.direction * hit.t;
 }
@@ -577,23 +605,7 @@ bool cityBuildingShadow(Ray ray, int id, float maxDist) {
         bool foliage;
         return intersectCityTree(local, b.w, info.x, maxDist, t, n, foliage);
     }
-    if (!intersectBox(local, vec3(0.0, (b.w + 2.5) * 0.5, 0.0), vec3(info.x, (b.w + 2.5) * 0.5, info.y), t, n)) return false;
-    if (info.z == 2.0 && b.w > 22.0) {
-        if (intersectBox(local, vec3(0.0, b.w * 0.09, 0.0), vec3(info.x, b.w * 0.09, info.y), t, n) && t < maxDist) return true;
-        if (intersectBox(local, vec3(0.0, b.w * 0.43, 0.0), vec3(info.x * 0.82, b.w * 0.25, info.y * 0.82), t, n) && t < maxDist) return true;
-        if (intersectBox(local, vec3(0.0, b.w * 0.77, 0.0), vec3(info.x * 0.64, b.w * 0.09, info.y * 0.64), t, n) && t < maxDist) return true;
-        if (intersectBox(local, vec3(0.0, b.w * 0.93, 0.0), vec3(info.x * 0.43, b.w * 0.07, info.y * 0.43), t, n) && t < maxDist) return true;
-        if (intersectBox(local, vec3(0.0, b.w + 1.2, 0.0), vec3(0.10, 1.2, 0.10), t, n) && t < maxDist) return true;
-    } else {
-        float setback = info.z == 0.0 && b.w > 16.0 ? 0.78 : 1.0;
-        float podium = setback < 1.0 ? 0.22 : 1.0;
-        if (intersectBox(local, vec3(0.0, b.w * podium * 0.5, 0.0), vec3(info.x, b.w * podium * 0.5, info.y), t, n) && t < maxDist) return true;
-        if (setback < 1.0) {
-            if (intersectBox(local, vec3(0.0, b.w * (1.0 + podium) * 0.5, 0.0), vec3(info.x * setback, b.w * (1.0 - podium) * 0.5, info.y * setback), t, n) && t < maxDist) return true;
-        }
-        if (intersectBox(local, vec3(info.x * 0.25, b.w + 0.55, 0.0), vec3(info.x * 0.24, 0.55, info.y * 0.28), t, n) && t < maxDist) return true;
-    }
-    return false;
+    return intersectBox(local, vec3(0.0, b.w * 0.5, 0.0), vec3(info.x, b.w * 0.5, info.y), t, n) && t < maxDist;
 }
 
 bool intersectCityShadow(Ray ray, float maxDist) {
@@ -620,13 +632,10 @@ bool intersectCityShadow(Ray ray, float maxDist) {
         next[axis] = (boundary - ray.origin.xz[axis]) / ray.direction.xz[axis];
         delta[axis] = CITY_CELL / abs(ray.direction.xz[axis]);
     }
-    int indexPerRow = textureSize(cityIndex, 0).x / cityCellCapacity;
-    int maxSteps = min(cityGridSize.x + cityGridSize.y, 64);
-    for (int step = 0; step < maxSteps; step++) {
+    for (int step = 0; step < cityGridSize.x + cityGridSize.y; step++) {
         int row = cell.y * cityGridSize.x + cell.x;
-        ivec2 cellTexel = ivec2((row % indexPerRow) * cityCellCapacity, row / indexPerRow);
         for (int slot = 0; slot < cityCellCapacity; slot++) {
-            int id = texelFetch(cityIndex, cellTexel + ivec2(slot, 0), 0).r - 1;
+            int id = cityBuildingId(row, slot);
             if (id < 0) break;
             if (cityBuildingShadow(ray, id, maxDist)) return true;
         }

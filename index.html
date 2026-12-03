@@ -122,7 +122,8 @@
       gl_Position = vec4(aPosition, 0.0, 1.0);
     }`;
 
-    const fsSource = rayTracer + `
+    const shaderHeader = performanceMode ? "#version 300 es\n#define PERFORMANCE_MODE\n" : "#version 300 es\n";
+    const fsSource = rayTracer.replace(/#version 300 es\r?\n/, shaderHeader) + `
     in vec2 vPos;
     uniform float uAspect;
     uniform vec2 uCameraOrbit;
